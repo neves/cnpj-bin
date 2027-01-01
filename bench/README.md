@@ -71,3 +71,19 @@ CNPJ_PROFILE=1 mise cnpj 00000000000191 > resultado.json 2> perfil.json
 ```
 
 O perfil é um JSON em stderr com uma entrada por etapa e tabela. `inicio_ms` é o deslocamento desde o início do processo e `duracao_ms` é o tempo decorrido na etapa. Compare ambos para identificar as leituras paralelas que terminam por último. Somar as durações conta sobreposições entre threads. `consulta` mede a consulta completa, e `renderizar_json` e `escrever_stdout` medem a saída separadamente. O perfil inclui as etapas concluídas em consultas com erro, junto do diagnóstico de erro em stderr.
+
+## Experimentos descartados para a meta de 50 ms
+
+A versão de referência é `f8578d8`. Ela lê os Parquets originais sem índice auxiliar. Foram usadas 27 consultas por regime de cache, com os mesmos CNPJs das rodadas anteriores. A medição a frio do índice auxiliar também solicitou ao Linux o descarte das páginas do próprio índice.
+
+| Opção | Média a frio (ms) | Média a quente (ms) | P95 a frio (ms) | P95 a quente (ms) | Consultas abaixo de 50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Referência sem índice | 102,6 | 79,3 | 117,0 | 90,5 | 0/54 |
+| Índice auxiliar exato de 90,85 MB | 92,7 | 69,2 | 106,7 | 81,4 | 0/54 |
+
+- **Índice esparso embutido.** Uma amostra a cada 4.096 linhas de estabelecimentos ocupou 74 KiB e economizou cerca de 1 ms na média. Adensar para uma amostra a cada 1.024 linhas nas quatro tabelas grandes ocupou 893 KB. As médias ficaram em 100,1 ms a frio e 77,4 ms a quente, frente a 101,6 ms e 77,9 ms na referência daquela rodada.
+- **Índice auxiliar exato.** O arquivo de 90.850.008 bytes mapeou cada raiz ao intervalo exato de linhas em estabelecimentos, empresas, sócios e Simples. Pulou a leitura das colunas de chave e reduziu a média, mas o pior caso continuou em 107,1 ms a frio e 83,2 ms a quente. O conteúdo do JSON ainda precisava ser lido e descomprimido dos Parquets.
+- **Metadados embutidos e índices de página.** Os rodapés comprimidos ocuparam 730 KB. Usar os índices de página de empresas, sócios e Simples junto dos rodapés ficou em 102,5 ms a frio e 82,2 ms a quente na média, com RSS mediano de aproximadamente 47 MiB. As páginas necessárias continuaram sendo decodificadas.
+- **Decodificação paralela por coluna.** Repartir as colunas entre dois ou quatro trabalhadores, além das threads que já consultam as tabelas em paralelo, piorou as médias. Os dois trabalhadores mediram 123,1 ms a frio e 80,2 ms a quente. Os quatro mediram 121,4 ms e 82,5 ms. O controle com leitura posicional e um trabalhador mediu 101,1 ms e 78,3 ms.
+
+Para a meta de 50 ms, um índice que só localiza linhas já foi testado até o ponto de eliminar toda a busca pelas chaves. A leitura e a descompressão das páginas que fornecem o JSON continuam no caminho crítico. A versão publicada segue com os Parquets originais e sem os índices dos protótipos.
