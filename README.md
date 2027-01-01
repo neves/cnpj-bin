@@ -4,12 +4,13 @@ O binário Rust `cnpj` consulta um CNPJ completo nos arquivos de uma competênci
 
 ## Instalação e uso
 
-Requer Rust estável para compilar e cerca de 5,6 GB em disco para os arquivos da competência 2026-12. Baixe todos os Parquets de um mesmo [release da fonte](https://github.com/neves/cnpj-parquet/releases). Com o GitHub CLI, por exemplo:
+Requer mise para instalar o Rust estável e cerca de 5,6 GB em disco para os arquivos da competência 2026-12. Baixe todos os Parquets de um mesmo [release da fonte](https://github.com/neves/cnpj-parquet/releases). Com o GitHub CLI, por exemplo:
 
 ```sh
 gh release download 2026-12 --repo neves/cnpj-parquet --pattern '*.parquet' --dir dados
-cargo install --path . --locked
-CNPJ_DADOS=dados cnpj 00.000.000/0001-91
+mise trust
+mise install
+CNPJ_DADOS=dados mise cnpj 00.000.000/0001-91
 ```
 
 A consulta é local. `CNPJ_DADOS` aponta para o diretório dos Parquets e, quando ausente, o binário usa o diretório atual. Informe os 14 dígitos com ou sem pontuação, preservando os zeros à esquerda. A ordem e os dígitos verificadores precisam coincidir com o registro da fonte.
@@ -25,7 +26,7 @@ O JSON inclui `cnpj`, os registros de `empresas`, `socios` e `simples` vinculado
 ## Verificação
 
 ```sh
-rustup component add llvm-tools-preview
-cargo install cargo-llvm-cov --locked
-cargo llvm-cov --locked --all-targets --fail-under-lines 100 --fail-under-functions 100
+mise exec -- rustup component add llvm-tools-preview
+mise exec -- cargo install cargo-llvm-cov --locked
+mise exec -- cargo llvm-cov --locked --all-targets --fail-under-lines 100 --fail-under-functions 100
 ```
