@@ -424,34 +424,35 @@ fn load_branches(
 
 fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
     let root = &cnpj[..8];
-    let establishments = open(dir, "estabelecimentos")?;
-    let order = cnpj.get(8..12);
-    let dv = cnpj.get(12..14);
-    let mut matches = matching(&establishments, root)?
-        .into_iter()
-        .filter(|(_, _, row)| {
-            order.is_none_or(|order| row.get("cnpj_ordem").and_then(Value::as_str) == Some(order))
-                && dv.is_none_or(|dv| row.get("cnpj_dv").and_then(Value::as_str) == Some(dv))
-        })
-        .peekable();
-    if matches.peek().is_none() {
-        return Ok(None);
-    }
-
-    let (branches, companies, partners, taxes) = thread::scope(|scope| {
-        let worker = scope.spawn(|| -> Result<_> {
-            Ok((
-                company_rows(dir, "empresas", root)?,
-                company_rows(dir, "simples", root)?,
-            ))
-        });
+    let Some((branches, companies, partners, taxes)) = thread::scope(|scope| -> Result<_> {
+        let companies = scope.spawn(|| company_rows(dir, "empresas", root));
+        let partners = scope.spawn(|| company_rows(dir, "socios", root));
+        let taxes = scope.spawn(|| company_rows(dir, "simples", root));
+        let establishments = open(dir, "estabelecimentos")?;
+        let order = cnpj.get(8..12);
+        let dv = cnpj.get(12..14);
+        let mut matches = matching(&establishments, root)?
+            .into_iter()
+            .filter(|(_, _, row)| {
+                order.is_none_or(|order| {
+                    row.get("cnpj_ordem").and_then(Value::as_str) == Some(order)
+                }) && dv.is_none_or(|dv| row.get("cnpj_dv").and_then(Value::as_str) == Some(dv))
+            })
+            .peekable();
+        if matches.peek().is_none() {
+            return Ok(None);
+        }
         let branches = load_branches(dir, &establishments, matches)?;
-        let partners = company_rows(dir, "socios", root)?;
-        let (companies, taxes) = worker
+        let companies = companies
             .join()
-            .expect("consulta de empresas e Simples interrompida")?;
-        Ok::<_, Box<dyn Error + Send + Sync>>((branches, companies, partners, taxes))
-    })?;
+            .expect("consulta de empresas interrompida")?;
+        let partners = partners.join().expect("consulta de sócios interrompida")?;
+        let taxes = taxes.join().expect("consulta de Simples interrompida")?;
+        Ok(Some((branches, companies, partners, taxes)))
+    })?
+    else {
+        return Ok(None);
+    };
 
     let mut domains = serde_json::Map::new();
     for (table, codes) in [

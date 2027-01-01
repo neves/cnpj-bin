@@ -31,6 +31,8 @@ def resumo(amostras):
         "media_ms": statistics.mean(tempos),
         "mediana_ms": statistics.median(tempos),
         "p95_ms": tempos[math.ceil(len(tempos) * .95) - 1],
+        "maximo_ms": max(tempos),
+        "consultas_abaixo_100_ms": sum(tempo < 100 for tempo in tempos),
         "rss_mediana_kib": statistics.median(memoria),
         "rss_maximo_kib": max(memoria),
     }

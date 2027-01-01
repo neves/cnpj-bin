@@ -34,6 +34,25 @@ A leitura seletiva de `c92d47e` foi medida novamente como linha de base, com os 
 
 A versão escolhida lê a coluna de raízes em lotes de até 8.192 linhas e para ao ultrapassar a raiz solicitada. Depois de encontrar o estabelecimento, consulta empresas e Simples numa thread enquanto a principal lê o anexo e os sócios. Essa combinação teve o menor P95 nos dois regimes, com RSS mediano próximo ao da linha de base.
 
+## Terceira rodada
+
+As consultas de empresas, sócios e Simples começam enquanto a thread principal procura o estabelecimento. Os Parquets e a amostra continuam iguais. A meta foi avaliada sobre cada execução, com latência estritamente abaixo de 100 ms.
+
+| Opção | Cache | Média (ms) | P95 (ms) | Máximo (ms) | Abaixo de 100 ms | RSS de pico mediano (KiB) | Maior RSS (KiB) | Binário (bytes) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Linha de base a8440f0 | Frio | 128,4 | 165,9 | 186,0 | 2/27 | 24868 | 26264 | 2740512 |
+| Linha de base a8440f0 | Quente | 89,2 | 109,2 | 119,3 | 20/27 | 25248 | 27248 | 2740512 |
+| Três threads antecipadas | Frio | 101,4 | 122,2 | 135,0 | 12/27 | 26596 | 27900 | 2744928 |
+| Três threads antecipadas | Quente | 78,2 | 89,0 | 90,5 | 27/27 | 26604 | 28020 | 2744928 |
+| Três threads antecipadas com LTO | Frio | 102,8 | 123,6 | 124,5 | 12/27 | 26476 | 28076 | 2430704 |
+| Três threads antecipadas com LTO | Quente | 76,9 | 91,8 | 92,6 | 27/27 | 26484 | 28060 | 2430704 |
+| Quatro threads antecipadas | Frio | 98,3 | 107,8 | 107,8 | 13/27 | 29064 | 33296 | 2747344 |
+| Quatro threads antecipadas | Quente | 75,3 | 87,6 | 88,1 | 27/27 | 29464 | 31848 | 2747344 |
+| Quatro threads antecipadas com LTO | Frio | 104,2 | 113,4 | 113,7 | 7/27 | 29028 | 31752 | 2431048 |
+| Quatro threads antecipadas com LTO | Quente | 78,8 | 94,0 | 112,5 | 26/27 | 29440 | 32416 | 2431048 |
+
+A versão escolhida usa quatro threads com o perfil de compilação padrão. Teve o menor pior caso nos dois regimes. A variante LTO usou `CARGO_PROFILE_RELEASE_LTO=thin` e `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`. O experimento mede CNPJs completos da amostra. Consultas por raiz podem retornar milhares de estabelecimentos.
+
 Para repetir a medição, use Python 3 em Linux e os Parquets da competência 2026-12.
 
 ```sh
