@@ -1,5 +1,6 @@
 use parquet::{
-    data_type::{ByteArray, ByteArrayType},
+    data_type::{ByteArray, ByteArrayType, Int32Type},
+    file::properties::{EnabledStatistics, WriterProperties},
     file::writer::SerializedFileWriter,
     schema::parser::parse_message_type,
 };
@@ -15,24 +16,56 @@ use tempfile::tempdir;
 fn write(dir: &Path, table: &str, columns: &[&str], groups: &[&[&[&str]]]) {
     let fields = columns
         .iter()
-        .map(|name| format!("REQUIRED BINARY {name} (UTF8);"))
+        .map(|name| match *name {
+            "correio_eletronico" => "OPTIONAL BINARY correio_eletronico (UTF8);".into(),
+            "coluna_invalida" => "REQUIRED INT32 coluna_invalida;".into(),
+            _ => format!("REQUIRED BINARY {name} (UTF8);"),
+        })
         .collect::<Vec<_>>()
         .join(" ");
     let schema = parse_message_type(&format!("message dados {{ {fields} }}")).unwrap();
     let file = File::create(dir.join(format!("{table}.parquet"))).unwrap();
-    let mut writer = SerializedFileWriter::new(file, Arc::new(schema), Default::default()).unwrap();
+    let mut props = WriterProperties::builder();
+    if table == "estabelecimentos" {
+        props = props.set_statistics_enabled(EnabledStatistics::None);
+    }
+    let mut writer =
+        SerializedFileWriter::new(file, Arc::new(schema), Arc::new(props.build())).unwrap();
     for rows in groups {
         let mut group = writer.next_row_group().unwrap();
-        for index in 0..columns.len() {
+        for (index, name) in columns.iter().enumerate() {
             let mut column = group.next_column().unwrap().unwrap();
-            let values = rows
-                .iter()
-                .map(|row| ByteArray::from(row[index]))
-                .collect::<Vec<_>>();
-            column
-                .typed::<ByteArrayType>()
-                .write_batch(&values, None, None)
-                .unwrap();
+            match *name {
+                "coluna_invalida" => {
+                    column
+                        .typed::<Int32Type>()
+                        .write_batch(&vec![0; rows.len()], None, None)
+                        .unwrap();
+                }
+                "correio_eletronico" => {
+                    let levels: Vec<_> = rows
+                        .iter()
+                        .map(|row| i16::from(!row[index].is_empty()))
+                        .collect();
+                    let values: Vec<_> = rows
+                        .iter()
+                        .filter(|row| !row[index].is_empty())
+                        .map(|row| ByteArray::from(row[index]))
+                        .collect();
+                    column
+                        .typed::<ByteArrayType>()
+                        .write_batch(&values, Some(&levels), None)
+                        .unwrap();
+                }
+                _ => {
+                    let values: Vec<_> =
+                        rows.iter().map(|row| ByteArray::from(row[index])).collect();
+                    column
+                        .typed::<ByteArrayType>()
+                        .write_batch(&values, None, None)
+                        .unwrap();
+                }
+            }
             column.close().unwrap();
         }
         group.close().unwrap();
@@ -120,10 +153,11 @@ fn lookup_and_exit_codes() {
             "qualificacao_responsavel",
             "capital_social",
         ],
-        &[&[
-            &[root, "01", "02", "1200,50"],
-            &["99999999", "02", "00", "1,00"],
-        ]],
+        &[
+            &[&["00000000", "02", "00", "1,00"]],
+            &[&[root, "01", "02", "1200,50"]],
+            &[&["99999999", "02", "00", "1,00"]],
+        ],
     );
     write(
         p,
@@ -281,6 +315,16 @@ fn lookup_and_exit_codes() {
         ],
     );
     assert_eq!(cli(dir.path(), &["01234567000189"]).status.code(), Some(2));
+    write(
+        p,
+        "estabelecimentos-anexo",
+        &["coluna_invalida"],
+        &[&[&[""]], &[&[""], &[""], &[""]], &[&[""]]],
+    );
+    let invalid = cli(dir.path(), &["01234567000189"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("coluna Parquet não textual"));
+    assert_eq!(cli(dir.path(), &["50000000"]).status.code(), Some(1));
     std::fs::remove_file(p.join("estabelecimentos-anexo.parquet")).unwrap();
     assert_eq!(cli(dir.path(), &["01234567000189"]).status.code(), Some(2));
 }

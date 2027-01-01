@@ -1,5 +1,7 @@
-use parquet::file::reader::{FileReader, SerializedFileReader};
+use parquet::file::reader::{FileReader, RowGroupReader, SerializedFileReader};
 use parquet::{
+    column::reader::ColumnReader,
+    data_type::ByteArray,
     record::{Field, Row, RowAccessor},
     schema::types::Type,
 };
@@ -230,6 +232,63 @@ fn normalize(input: &str) -> Result<String> {
     Ok(digits)
 }
 
+fn text_column(
+    group: &dyn RowGroupReader,
+    index: usize,
+) -> Result<parquet::column::reader::ColumnReaderImpl<parquet::data_type::ByteArrayType>> {
+    match group.get_column_reader(index)? {
+        ColumnReader::ByteArrayColumnReader(reader) => Ok(reader),
+        _ => Err("coluna Parquet não textual".into()),
+    }
+}
+
+// As tabelas de consulta são colunas UTF-8 planas, obrigatórias ou opcionais.
+fn selected_rows(
+    group: &dyn RowGroupReader,
+    indices: impl Iterator<Item = usize> + Clone,
+) -> Result<Vec<Map<String, Value>>> {
+    let mut rows: Vec<_> = indices.clone().map(|_| Vec::new()).collect();
+    for (index, column) in group.metadata().schema_descr().columns().iter().enumerate() {
+        let mut reader = text_column(group, index)?;
+        let mut next = 0;
+        let mut levels = Vec::new();
+        let mut values = Vec::new();
+        for (row, index) in rows.iter_mut().zip(indices.clone()) {
+            let skip = index - next;
+            (reader.skip_records(skip)? == skip)
+                .then_some(())
+                .ok_or("linha Parquet ausente")?;
+            levels.clear();
+            values.clear();
+            let (count, _, _) = reader.read_records(1, Some(&mut levels), None, &mut values)?;
+            (count == 1).then_some(()).ok_or("linha Parquet ausente")?;
+            let field = match values.first() {
+                Some(value) => Field::Str(value.as_utf8()?.into()),
+                None => Field::Null,
+            };
+            row.push((column.name().to_owned(), field));
+            next = index + 1;
+        }
+    }
+    Ok(rows
+        .into_iter()
+        .map(|fields| row_json(&Row::new(fields)))
+        .collect())
+}
+
+fn root_rows(group: &dyn RowGroupReader, root: &[u8]) -> Result<std::ops::Range<usize>> {
+    let mut reader = text_column(group, 0)?;
+    let count = group.metadata().num_rows() as usize;
+    let mut keys: Vec<ByteArray> = Vec::new();
+    reader.read_records(count, Some(&mut Vec::new()), None, &mut keys)?;
+    (keys.len() == count)
+        .then_some(())
+        .ok_or("grupo de linhas sem raiz de CNPJ")?;
+    let start = keys.partition_point(|key| key.data() < root);
+    let end = start + keys[start..].partition_point(|key| key.data() == root);
+    Ok(start..end)
+}
+
 fn matching(reader: &Parquet, root: &str) -> Result<Vec<LocatedRow>> {
     let schema = reader.metadata().file_metadata().schema();
     let key = schema.get_fields().first().ok_or("schema sem colunas")?;
@@ -242,6 +301,21 @@ fn matching(reader: &Parquet, root: &str) -> Result<Vec<LocatedRow>> {
     // raiz maior ou igual pode conter o início das correspondências.
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
+        if let Some(min) = reader
+            .metadata()
+            .row_group(mid)
+            .column(0)
+            .statistics()
+            .filter(|stats| stats.min_is_exact())
+            .and_then(|stats| stats.min_bytes_opt())
+        {
+            if min < root.as_bytes() {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+            continue;
+        }
         let group = reader.get_row_group(mid)?;
         let row = group
             .get_row_iter(Some(key_schema.clone()))?
@@ -256,15 +330,35 @@ fn matching(reader: &Parquet, root: &str) -> Result<Vec<LocatedRow>> {
 
     let mut matches = Vec::new();
     for group in lo.saturating_sub(1)..reader.num_row_groups() {
-        for (index, row) in reader.get_row_group(group)?.get_row_iter(None)?.enumerate() {
-            let row = row?;
-            let key = row.get_string(0)?.as_str();
-            if key > root {
-                return Ok(matches);
+        if let Some(stats) = reader.metadata().row_group(group).column(0).statistics() {
+            if stats.min_is_exact()
+                && stats
+                    .min_bytes_opt()
+                    .is_some_and(|min| min > root.as_bytes())
+            {
+                break;
             }
-            if key == root {
-                matches.push((group, index, row_json(&row)));
+            if stats.max_is_exact()
+                && stats
+                    .max_bytes_opt()
+                    .is_some_and(|max| max < root.as_bytes())
+            {
+                continue;
             }
+        }
+        let row_group = reader.get_row_group(group)?;
+        let indices = root_rows(row_group.as_ref(), root.as_bytes())?;
+        if !indices.is_empty() {
+            let rows = selected_rows(row_group.as_ref(), indices.clone())?;
+            matches.extend(
+                indices
+                    .clone()
+                    .zip(rows)
+                    .map(|(index, row)| (group, index, row)),
+            );
+        }
+        if indices.end < row_group.metadata().num_rows() as usize {
+            break;
         }
     }
     Ok(matches)
@@ -305,15 +399,18 @@ fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
         {
             return Err("cadastro e anexo têm grupos com quantidades diferentes de linhas".into());
         }
-        let mut annex_rows = annex_group.get_row_iter(None)?;
-        let mut next_index = 0;
+        let mut batch = Vec::new();
         while let Some((_, index, row)) = matches.next_if(|&(id, _, _)| id == group) {
-            let extension = annex_rows
-                .nth(index - next_index)
-                .ok_or("linha ausente no anexo")??;
-            next_index = index + 1;
-            branches.push(group_establishment(row, row_json(&extension)));
+            batch.push((index, row));
         }
+        let extensions =
+            selected_rows(annex_group.as_ref(), batch.iter().map(|(index, _)| *index))?;
+        branches.extend(
+            batch
+                .into_iter()
+                .zip(extensions)
+                .map(|((_, row), extension)| group_establishment(row, extension)),
+        );
     }
 
     let companies = company_rows(dir, "empresas", root)?;
