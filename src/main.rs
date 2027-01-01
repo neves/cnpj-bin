@@ -1,6 +1,6 @@
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::{
-    record::{Row, RowAccessor},
+    record::{Field, Row, RowAccessor},
     schema::types::Type,
 };
 use serde_json::{Map, Value, json};
@@ -22,14 +22,111 @@ type LocatedRow = (usize, usize, Map<String, Value>);
 fn row_json(row: &Row) -> Map<String, Value> {
     row.get_column_iter()
         .map(|(name, field)| {
-            let value = field.to_json_value();
-            (name.clone(), if value == "" { Value::Null } else { value })
+            let value = match field {
+                Field::Str(text)
+                    if text.trim().is_empty()
+                        || (name.starts_with("data_") && text.trim() == "00000000") =>
+                {
+                    Value::Null
+                }
+                Field::Str(text) if text.trim() != text => Value::String(text.trim().into()),
+                _ => field.to_json_value(),
+            };
+            (name.clone(), value)
         })
         .collect()
 }
 
+fn format_root(root: &str) -> String {
+    format!("{}.{}.{}", &root[..2], &root[2..5], &root[5..])
+}
+
+fn normalize_values(scope: &str, value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            for (field, value) in fields {
+                let field =
+                    if field == "numero" && matches!(scope, "telefone_1" | "telefone_2" | "fax") {
+                        scope
+                    } else {
+                        field
+                    };
+                normalize_values(field, value);
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                normalize_values(scope, value);
+            }
+        }
+        Value::String(text) => {
+            let converted = match (scope, text.as_str()) {
+                ("opcao_simples" | "opcao_mei", "S") => Some(Value::Bool(true)),
+                ("opcao_simples" | "opcao_mei", "N") => Some(Value::Bool(false)),
+                ("correio_eletronico", email) => Some(Value::String(email.to_lowercase())),
+                ("capital_social", amount) => amount
+                    .replace(',', ".")
+                    .parse::<f64>()
+                    .ok()
+                    .and_then(serde_json::Number::from_f64)
+                    .map(Value::Number),
+                (
+                    "codigo"
+                    | "natureza_juridica"
+                    | "qualificacao_responsavel"
+                    | "porte_empresa"
+                    | "identificador_matriz_filial"
+                    | "situacao_cadastral"
+                    | "motivo_situacao_cadastral"
+                    | "pais"
+                    | "municipio"
+                    | "cnae_fiscal_principal"
+                    | "identificador_socio"
+                    | "qualificacao_socio"
+                    | "qualificacao_representante_legal"
+                    | "faixa_etaria"
+                    | "numero"
+                    | "ddd",
+                    number,
+                ) => number.parse::<i64>().ok().map(|number| json!(number)),
+                _ => None,
+            };
+            if let Some(converted) = converted {
+                *value = converted;
+            }
+        }
+        _ => {}
+    }
+}
+
 fn group_establishment(mut row: Map<String, Value>, annex: Map<String, Value>) -> Value {
     row.extend(annex);
+    let root = format_root(
+        row["cnpj_basico"]
+            .as_str()
+            .expect("raiz do estabelecimento"),
+    );
+    let order = row["cnpj_ordem"]
+        .as_str()
+        .expect("ordem do estabelecimento");
+    let dv = row["cnpj_dv"].as_str().expect("DV do estabelecimento");
+    row.insert("cnpj".into(), json!(format!("{root}/{order}-{dv}")));
+
+    let mut contact = Map::new();
+    for (number, ddd) in [
+        ("telefone_1", "ddd_1"),
+        ("telefone_2", "ddd_2"),
+        ("fax", "ddd_fax"),
+    ] {
+        let ddd = row.remove(ddd).unwrap_or(Value::Null);
+        let value = row.remove(number).unwrap_or(Value::Null);
+        contact.insert(number.into(), json!({"ddd": ddd, "numero": value}));
+    }
+    contact.insert(
+        "correio_eletronico".into(),
+        row.remove("correio_eletronico").unwrap_or(Value::Null),
+    );
+    row.insert("contato".into(), Value::Object(contact));
     for (group, fields) in [
         (
             "endereco",
@@ -45,18 +142,6 @@ fn group_establishment(mut row: Map<String, Value>, annex: Map<String, Value>) -
                 "pais",
                 "nome_cidade_exterior",
             ][..],
-        ),
-        (
-            "contato",
-            &[
-                "ddd_1",
-                "telefone_1",
-                "ddd_2",
-                "telefone_2",
-                "ddd_fax",
-                "fax",
-                "correio_eletronico",
-            ],
         ),
         (
             "atividade_economica",
@@ -303,10 +388,22 @@ fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
         domains.insert(table.into(), json!(entries));
     }
 
-    Ok(Some(json!({
-        "cnpj": cnpj, "empresas": companies, "estabelecimentos": branches,
+    let first = &branches[0]["cnpj"];
+    let found = if branches.iter().all(|branch| branch["cnpj"] == *first) {
+        first.clone()
+    } else {
+        json!(format_root(
+            branches[0]["cnpj_basico"]
+                .as_str()
+                .expect("raiz do estabelecimento")
+        ))
+    };
+    let mut result = json!({
+        "cnpj": found, "empresas": companies, "estabelecimentos": branches,
         "socios": partners, "simples": taxes, "dominios": domains,
-    })))
+    });
+    normalize_values("", &mut result);
+    Ok(Some(result))
 }
 
 fn run(args: Vec<OsString>) -> Result<Option<Value>> {
@@ -368,19 +465,7 @@ fn highlight_json(json: &str, cnpj_value: Option<usize>) -> String {
 }
 
 fn render(result: Option<&Value>, terminal: bool, elapsed: u128) -> String {
-    let mut value = json!(result);
-    if terminal && let Some(cnpj) = value["cnpj"].as_str() {
-        let mut formatted = format!("{}.{}.{}", &cnpj[..2], &cnpj[2..5], &cnpj[5..8]);
-        if let Some(order) = cnpj.get(8..12) {
-            formatted.push('/');
-            formatted.push_str(order);
-        }
-        if let Some(dv) = cnpj.get(12..14) {
-            formatted.push('-');
-            formatted.push_str(dv);
-        }
-        value["cnpj"] = Value::String(formatted);
-    }
+    let value = json!(result);
     let mut output = if terminal {
         format!("{value:#}")
     } else {
@@ -429,7 +514,8 @@ mod tests {
 
     #[test]
     fn terminal_output_highlights_json_and_formats_cnpj() {
-        let result = json!({"cnpj": "01234567000189", "outro": ["Praça \"A\"", true, -12.5, null]});
+        let result =
+            json!({"cnpj": "01.234.567/0001-89", "outro": ["Praça \"A\"", true, -12.5, null]});
         let colored = render(Some(&result), true, 12);
         assert!(
             colored.contains("\x1b[94m\"cnpj\"\x1b[0m: \x1b[1;36m\"01.234.567/0001-89\"\x1b[0m")
@@ -439,12 +525,6 @@ mod tests {
         assert!(colored.contains("\x1b[33m-12.5\x1b[0m"));
         assert!(colored.ends_with("\n  \x1b[94m\"elapsed\"\x1b[0m: \x1b[33m12\x1b[0m\n}"));
         assert!(render(Some(&result), false, 12).ends_with(",\"elapsed\":12}"));
-        for (digits, formatted) in [
-            ("01234567", "01.234.567"),
-            ("012345670001", "01.234.567/0001"),
-        ] {
-            assert!(render(Some(&json!({"cnpj": digits})), true, 12).contains(formatted));
-        }
         assert_eq!(render(None, true, 12), "\x1b[35mnull\x1b[0m");
     }
 }

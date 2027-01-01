@@ -63,34 +63,52 @@ fn lookup_and_exit_codes() {
         "cnae_fiscal_principal",
         "motivo_situacao_cadastral",
         "pais",
+        "ddd_1",
+        "telefone_1",
+        "numero",
     ];
     write(
         p,
         "estabelecimentos",
         &columns,
         &[
-            &[&["00000000", "0001", "00", "", "", ""]],
+            &[&["00000000", "0001", "00", "", "", "", "", "", ""]],
             &[
-                &[root, "0002", "89", "", "", ""],
-                &[root, "0001", "00", "", "", ""],
-                &[root, "0001", "89", "001", "00", ""],
+                &[root, "0002", "89", "", "", "", "", "", ""],
+                &[root, "0001", "00", "", "", "", "", "", ""],
+                &[
+                    root,
+                    "0001",
+                    "89",
+                    "001",
+                    "00",
+                    "",
+                    " 01 ",
+                    "012345678",
+                    " 42 ",
+                ],
             ],
-            &[&["99999999", "0001", "00", "", "", ""]],
+            &[&["99999999", "0001", "00", "", "", "", "", "", ""]],
         ],
     );
-    let annex = ["logradouro", "municipio", "cnae_fiscal_secundaria"];
+    let annex = [
+        "logradouro",
+        "municipio",
+        "cnae_fiscal_secundaria",
+        "correio_eletronico",
+    ];
     write(
         p,
         "estabelecimentos-anexo",
         &annex,
         &[
-            &[&["Outra", "", ""]],
+            &[&["Outra", "", "", ""]],
             &[
-                &["Filial", "", ""],
-                &["Outra", "", ""],
-                &["Praça", "0001", "002,003"],
+                &["Filial", "", "", ""],
+                &["Outra", "", "", ""],
+                &[" Praça ", "0001", "002,003", " TESTE@EXEMPLO.COM "],
             ],
-            &[&["Outra", "", ""]],
+            &[&["Outra", "", "", ""]],
         ],
     );
     write(
@@ -100,8 +118,12 @@ fn lookup_and_exit_codes() {
             "cnpj_basico",
             "natureza_juridica",
             "qualificacao_responsavel",
+            "capital_social",
         ],
-        &[&[&[root, "01", "02"], &["99999999", "02", "00"]]],
+        &[&[
+            &[root, "01", "02", "1200,50"],
+            &["99999999", "02", "00", "1,00"],
+        ]],
     );
     write(
         p,
@@ -121,8 +143,14 @@ fn lookup_and_exit_codes() {
     write(
         p,
         "simples",
-        &["cnpj_basico", "opcao_simples"],
-        &[&[&[root, "S"]]],
+        &[
+            "cnpj_basico",
+            "opcao_simples",
+            "opcao_mei",
+            "data_opcao_mei",
+            "data_opcao_simples",
+        ],
+        &[&[&[root, " S ", "N", " 00000000 ", "20260101"]]],
     );
     for (table, codes) in [
         ("cnaes", &["001", "002", "003"][..]),
@@ -148,7 +176,7 @@ fn lookup_and_exit_codes() {
         String::from_utf8_lossy(&output.stderr)
     );
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["cnpj"], "01234567000189");
+    assert_eq!(result["cnpj"], "01.234.567/0001-89");
     assert_eq!(result["empresas"].as_array().unwrap().len(), 1);
     assert_eq!(result["estabelecimentos"].as_array().unwrap().len(), 1);
     assert_eq!(
@@ -156,7 +184,7 @@ fn lookup_and_exit_codes() {
         "Praça"
     );
     assert_eq!(result["socios"][1]["nome_socio"], "João");
-    assert_eq!(result["simples"][0]["opcao_simples"], "S");
+    assert_eq!(result["simples"][0]["opcao_simples"], true);
     assert_eq!(result["dominios"]["cnaes"].as_array().unwrap().len(), 3);
     assert_eq!(
         result["dominios"]["qualificacoes"]
@@ -165,23 +193,40 @@ fn lookup_and_exit_codes() {
             .len(),
         3
     );
-    assert_eq!(result["dominios"]["paises"][0]["codigo"], "003");
+    assert_eq!(result["dominios"]["paises"][0]["codigo"], 3);
 
     let establishment = &result["estabelecimentos"][0];
     assert_eq!(establishment["endereco"].get("pais"), Some(&Value::Null));
     assert_eq!(
         establishment["atividade_economica"]["cnae_fiscal_principal"],
-        "001"
+        1
     );
-    assert_eq!(establishment["situacao"]["motivo_situacao_cadastral"], "00");
+    assert_eq!(establishment["situacao"]["motivo_situacao_cadastral"], 0);
+    assert_eq!(establishment["cnpj"], "01.234.567/0001-89");
+    assert_eq!(
+        establishment["contato"]["correio_eletronico"],
+        "teste@exemplo.com"
+    );
+    assert_eq!(
+        establishment["contato"]["telefone_1"],
+        serde_json::json!({"ddd": 1, "numero": "012345678"})
+    );
+    assert_eq!(establishment["endereco"]["numero"], 42);
+    assert_eq!(result["simples"][0]["opcao_mei"], false);
+    assert_eq!(
+        result["simples"][0].get("data_opcao_mei"),
+        Some(&Value::Null)
+    );
+    assert_eq!(result["simples"][0]["data_opcao_simples"], "20260101");
+    assert_eq!(result["empresas"][0]["capital_social"], 1200.50);
     assert!(establishment.get("cadastro").is_none());
     assert!(establishment.get("anexo").is_none());
     assert_eq!(result["socios"][1].get("pais"), Some(&Value::Null));
     for (input, digits, count) in [
-        ("01234567", "01234567", 3),
-        ("01.234.567", "01234567", 3),
-        ("012345670001", "012345670001", 2),
-        ("01.234.567/0001", "012345670001", 2),
+        ("01234567", "01.234.567", 3),
+        ("01.234.567", "01.234.567", 3),
+        ("012345670001", "01.234.567", 2),
+        ("01.234.567/0001", "01.234.567", 2),
     ] {
         let output = cli(dir.path(), &[input]);
         assert!(
@@ -223,13 +268,17 @@ fn lookup_and_exit_codes() {
         assert!(output.stdout.is_empty());
     }
 
-    write(p, "estabelecimentos-anexo", &annex, &[&[&["", "", ""]]]);
+    write(p, "estabelecimentos-anexo", &annex, &[&[&["", "", "", ""]]]);
     assert_eq!(cli(dir.path(), &["01234567000189"]).status.code(), Some(2));
     write(
         p,
         "estabelecimentos-anexo",
         &annex,
-        &[&[&["", "", ""]], &[&["", "", ""]], &[&["", "", ""]]],
+        &[
+            &[&["", "", "", ""]],
+            &[&["", "", "", ""]],
+            &[&["", "", "", ""]],
+        ],
     );
     assert_eq!(cli(dir.path(), &["01234567000189"]).status.code(), Some(2));
     std::fs::remove_file(p.join("estabelecimentos-anexo.parquet")).unwrap();
