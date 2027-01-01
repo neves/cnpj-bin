@@ -152,7 +152,7 @@ fn lookup_and_exit_codes() {
     assert_eq!(result["empresas"].as_array().unwrap().len(), 1);
     assert_eq!(result["estabelecimentos"].as_array().unwrap().len(), 1);
     assert_eq!(
-        result["estabelecimentos"][0]["anexo"]["logradouro"],
+        result["estabelecimentos"][0]["endereco"]["logradouro"],
         "Praça"
     );
     assert_eq!(result["socios"][1]["nome_socio"], "João");
@@ -167,12 +167,46 @@ fn lookup_and_exit_codes() {
     );
     assert_eq!(result["dominios"]["paises"][0]["codigo"], "003");
 
+    let establishment = &result["estabelecimentos"][0];
+    assert_eq!(establishment["endereco"].get("pais"), Some(&Value::Null));
+    assert_eq!(
+        establishment["atividade_economica"]["cnae_fiscal_principal"],
+        "001"
+    );
+    assert_eq!(establishment["situacao"]["motivo_situacao_cadastral"], "00");
+    assert!(establishment.get("cadastro").is_none());
+    assert!(establishment.get("anexo").is_none());
+    assert_eq!(result["socios"][1].get("pais"), Some(&Value::Null));
+    for (input, digits, count) in [
+        ("01234567", "01234567", 3),
+        ("01.234.567", "01234567", 3),
+        ("012345670001", "012345670001", 2),
+        ("01.234.567/0001", "012345670001", 2),
+    ] {
+        let output = cli(dir.path(), &[input]);
+        assert!(
+            output.status.success(),
+            "{input}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["cnpj"], digits);
+        assert_eq!(result["estabelecimentos"].as_array().unwrap().len(), count);
+    }
+    assert_eq!(cli(dir.path(), &["01.234.567/00-1"]).status.code(), Some(2));
+
     let configured = Command::new(env!("CARGO_BIN_EXE_cnpj"))
         .env("CNPJ_DATA_PATH", p)
         .arg("01234567000189")
         .output()
         .unwrap();
-    assert_eq!(configured.stdout, output.stdout);
+    let mut configured: Value = serde_json::from_slice(&configured.stdout).unwrap();
+    let mut result = result;
+    for json in [&mut configured, &mut result] {
+        let elapsed = json.as_object_mut().unwrap().remove("elapsed").unwrap();
+        assert!(elapsed.is_u64());
+    }
+    assert_eq!(configured, result);
 
     let absent = cli(dir.path(), &["01234567000199"]);
     assert_eq!(absent.status.code(), Some(1));

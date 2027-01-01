@@ -1,6 +1,9 @@
 use parquet::file::reader::{FileReader, SerializedFileReader};
-use parquet::{record::RowAccessor, schema::types::Type};
-use serde_json::{Value, json};
+use parquet::{
+    record::{Row, RowAccessor},
+    schema::types::Type,
+};
+use serde_json::{Map, Value, json};
 use std::{
     env,
     error::Error,
@@ -9,10 +12,79 @@ use std::{
     io::{self, IsTerminal},
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Instant,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 type Parquet = SerializedFileReader<File>;
+type LocatedRow = (usize, usize, Map<String, Value>);
+
+fn row_json(row: &Row) -> Map<String, Value> {
+    row.get_column_iter()
+        .map(|(name, field)| {
+            let value = field.to_json_value();
+            (name.clone(), if value == "" { Value::Null } else { value })
+        })
+        .collect()
+}
+
+fn group_establishment(mut row: Map<String, Value>, annex: Map<String, Value>) -> Value {
+    row.extend(annex);
+    for (group, fields) in [
+        (
+            "endereco",
+            &[
+                "tipo_logradouro",
+                "logradouro",
+                "numero",
+                "complemento",
+                "bairro",
+                "cep",
+                "uf",
+                "municipio",
+                "pais",
+                "nome_cidade_exterior",
+            ][..],
+        ),
+        (
+            "contato",
+            &[
+                "ddd_1",
+                "telefone_1",
+                "ddd_2",
+                "telefone_2",
+                "ddd_fax",
+                "fax",
+                "correio_eletronico",
+            ],
+        ),
+        (
+            "atividade_economica",
+            &[
+                "data_inicio_atividade",
+                "cnae_fiscal_principal",
+                "cnae_fiscal_secundaria",
+            ],
+        ),
+        (
+            "situacao",
+            &[
+                "situacao_cadastral",
+                "data_situacao_cadastral",
+                "motivo_situacao_cadastral",
+                "situacao_especial",
+                "data_situacao_especial",
+            ],
+        ),
+    ] {
+        let values = fields
+            .iter()
+            .filter_map(|&field| row.remove_entry(field))
+            .collect();
+        row.insert(group.into(), Value::Object(values));
+    }
+    Value::Object(row)
+}
 
 fn open(dir: &Path, table: &str) -> Result<Parquet> {
     let path = dir.join(format!("{table}.parquet"));
@@ -21,41 +93,51 @@ fn open(dir: &Path, table: &str) -> Result<Parquet> {
 }
 
 fn normalize(input: &str) -> Result<String> {
-    let bytes = input.as_bytes();
-    let digits = match bytes {
-        a if a.len() == 14 => input.to_owned(),
-        [
-            a,
-            b,
+    let digits = match input.as_bytes() {
+        [_, _, b'.', _, _, _, b'.', _, _, _]
+        | [_, _, b'.', _, _, _, b'.', _, _, _, b'/', _, _, _, _]
+        | [
+            _,
+            _,
             b'.',
-            c,
-            d,
-            e,
+            _,
+            _,
+            _,
             b'.',
-            f,
-            g,
-            h,
+            _,
+            _,
+            _,
             b'/',
-            i,
-            j,
-            k,
-            l,
+            _,
+            _,
+            _,
+            _,
             b'-',
-            m,
-            n,
-        ] => [*a, *b, *c, *d, *e, *f, *g, *h, *i, *j, *k, *l, *m, *n]
-            .iter()
-            .map(|&byte| char::from(byte))
-            .collect(),
-        _ => String::new(),
+            _,
+            _,
+        ] => {
+            let digits = input.replace(['.', '/', '-'], "");
+            if digits.len()
+                != input.len()
+                    - match input.len() {
+                        10 => 2,
+                        15 => 3,
+                        _ => 4,
+                    }
+            {
+                return Err("pontuação inválida no CNPJ".into());
+            }
+            digits
+        }
+        _ => input.to_owned(),
     };
-    if digits.len() != 14 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err("informe um CNPJ de 14 dígitos, com ou sem pontuação".into());
+    if !matches!(digits.len(), 8 | 12 | 14) || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("informe 8, 12 ou 14 dígitos do CNPJ, com ou sem pontuação".into());
     }
     Ok(digits)
 }
 
-fn matching(reader: &Parquet, root: &str) -> Result<Vec<(usize, usize, Value)>> {
+fn matching(reader: &Parquet, root: &str) -> Result<Vec<LocatedRow>> {
     let schema = reader.metadata().file_metadata().schema();
     let key = schema.get_fields().first().ok_or("schema sem colunas")?;
     let key_schema = Type::group_type_builder(schema.name())
@@ -88,7 +170,7 @@ fn matching(reader: &Parquet, root: &str) -> Result<Vec<(usize, usize, Value)>> 
                 return Ok(matches);
             }
             if key == root {
-                matches.push((group, index, row.to_json_value()));
+                matches.push((group, index, row_json(&row)));
             }
         }
     }
@@ -98,18 +180,23 @@ fn matching(reader: &Parquet, root: &str) -> Result<Vec<(usize, usize, Value)>> 
 fn company_rows(dir: &Path, table: &str, root: &str) -> Result<Vec<Value>> {
     Ok(matching(&open(dir, table)?, root)?
         .into_iter()
-        .map(|(_, _, row)| row)
+        .map(|(_, _, row)| Value::Object(row))
         .collect())
 }
 
 fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
     let root = &cnpj[..8];
     let establishments = open(dir, "estabelecimentos")?;
-    let matches: Vec<_> = matching(&establishments, root)?
+    let order = cnpj.get(8..12);
+    let dv = cnpj.get(12..14);
+    let mut matches = matching(&establishments, root)?
         .into_iter()
-        .filter(|(_, _, row)| row["cnpj_ordem"] == cnpj[8..12] && row["cnpj_dv"] == cnpj[12..])
-        .collect();
-    if matches.is_empty() {
+        .filter(|(_, _, row)| {
+            order.is_none_or(|order| row.get("cnpj_ordem").and_then(Value::as_str) == Some(order))
+                && dv.is_none_or(|dv| row.get("cnpj_dv").and_then(Value::as_str) == Some(dv))
+        })
+        .peekable();
+    if matches.peek().is_none() {
         return Ok(None);
     }
 
@@ -118,19 +205,22 @@ fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
         return Err("cadastro e anexo têm quantidades diferentes de grupos de linhas".into());
     }
     let mut branches = Vec::new();
-    for (group, index, row) in matches {
+    while let Some(&(group, _, _)) = matches.peek() {
         let annex_group = annex.get_row_group(group)?;
         if annex_group.metadata().num_rows()
             != establishments.metadata().row_group(group).num_rows()
         {
             return Err("cadastro e anexo têm grupos com quantidades diferentes de linhas".into());
         }
-        let extension = annex_group
-            .get_row_iter(None)?
-            .nth(index)
-            .ok_or("linha ausente no anexo")??
-            .to_json_value();
-        branches.push(json!({"cadastro": row, "anexo": extension}));
+        let mut annex_rows = annex_group.get_row_iter(None)?;
+        let mut next_index = 0;
+        while let Some((_, index, row)) = matches.next_if(|&(id, _, _)| id == group) {
+            let extension = annex_rows
+                .nth(index - next_index)
+                .ok_or("linha ausente no anexo")??;
+            next_index = index + 1;
+            branches.push(group_establishment(row, row_json(&extension)));
+        }
     }
 
     let companies = company_rows(dir, "empresas", root)?;
@@ -144,11 +234,11 @@ fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
             branches
                 .iter()
                 .flat_map(|row| {
-                    row["anexo"]["cnae_fiscal_secundaria"]
+                    row["atividade_economica"]["cnae_fiscal_secundaria"]
                         .as_str()
                         .unwrap_or_default()
                         .split(',')
-                        .chain(row["cadastro"]["cnae_fiscal_principal"].as_str())
+                        .chain(row["atividade_economica"]["cnae_fiscal_principal"].as_str())
                 })
                 .collect::<Vec<_>>(),
         ),
@@ -156,14 +246,14 @@ fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
             "motivos",
             branches
                 .iter()
-                .filter_map(|row| row["cadastro"]["motivo_situacao_cadastral"].as_str())
+                .filter_map(|row| row["situacao"]["motivo_situacao_cadastral"].as_str())
                 .collect(),
         ),
         (
             "municipios",
             branches
                 .iter()
-                .filter_map(|row| row["anexo"]["municipio"].as_str())
+                .filter_map(|row| row["endereco"]["municipio"].as_str())
                 .collect(),
         ),
         (
@@ -177,7 +267,7 @@ fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
             "paises",
             branches
                 .iter()
-                .map(|row| &row["cadastro"])
+                .map(|row| &row["endereco"])
                 .chain(&partners)
                 .filter_map(|row| row["pais"].as_str())
                 .collect(),
@@ -202,7 +292,7 @@ fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
             codes.into_iter().filter(|code| !code.is_empty()).collect();
         let mut entries = Vec::new();
         for row in open(dir, table)?.get_row_iter(None)? {
-            let row = row?.to_json_value();
+            let row = Value::Object(row_json(&row?));
             if row["codigo"]
                 .as_str()
                 .is_some_and(|code| codes.contains(code))
@@ -277,32 +367,53 @@ fn highlight_json(json: &str, cnpj_value: Option<usize>) -> String {
     output
 }
 
-fn render(result: Option<&Value>, terminal: bool) -> String {
+fn render(result: Option<&Value>, terminal: bool, elapsed: u128) -> String {
     let mut value = json!(result);
-    if !terminal {
-        return value.to_string();
-    }
-    if let Some(cnpj) = value["cnpj"].as_str() {
-        let formatted = format!(
-            "{}.{}.{}/{}-{}",
-            &cnpj[..2],
-            &cnpj[2..5],
-            &cnpj[5..8],
-            &cnpj[8..12],
-            &cnpj[12..]
-        );
+    if terminal && let Some(cnpj) = value["cnpj"].as_str() {
+        let mut formatted = format!("{}.{}.{}", &cnpj[..2], &cnpj[2..5], &cnpj[5..8]);
+        if let Some(order) = cnpj.get(8..12) {
+            formatted.push('/');
+            formatted.push_str(order);
+        }
+        if let Some(dv) = cnpj.get(12..14) {
+            formatted.push('-');
+            formatted.push_str(dv);
+        }
         value["cnpj"] = Value::String(formatted);
     }
-    let pretty = format!("{value:#}");
-    let key = "\n  \"cnpj\": ";
-    let cnpj_value = pretty.find(key).map(|start| start + key.len());
-    highlight_json(&pretty, cnpj_value)
+    let mut output = if terminal {
+        format!("{value:#}")
+    } else {
+        value.to_string()
+    };
+    if result.is_some() {
+        // A ordem das chaves do Value é alfabética. Acrescente elapsed no final.
+        if terminal {
+            output.truncate(output.len() - 2);
+            output.push_str(&format!(",\n  \"elapsed\": {elapsed}\n}}"));
+        } else {
+            output.pop();
+            output.push_str(&format!(",\"elapsed\":{elapsed}}}"));
+        }
+    }
+    if terminal {
+        let key = "\n  \"cnpj\": ";
+        let cnpj_value = output.find(key).map(|start| start + key.len());
+        highlight_json(&output, cnpj_value)
+    } else {
+        output
+    }
 }
 
 fn main() -> ExitCode {
+    let start = Instant::now();
     match run(env::args_os().collect()) {
         Ok(result) => {
-            println!("{}", render(result.as_ref(), io::stdout().is_terminal()));
+            let elapsed = start.elapsed().as_millis();
+            println!(
+                "{}",
+                render(result.as_ref(), io::stdout().is_terminal(), elapsed)
+            );
             ExitCode::from(u8::from(result.is_none()))
         }
         Err(error) => {
@@ -319,14 +430,21 @@ mod tests {
     #[test]
     fn terminal_output_highlights_json_and_formats_cnpj() {
         let result = json!({"cnpj": "01234567000189", "outro": ["Praça \"A\"", true, -12.5, null]});
-        let colored = render(Some(&result), true);
+        let colored = render(Some(&result), true, 12);
         assert!(
             colored.contains("\x1b[94m\"cnpj\"\x1b[0m: \x1b[1;36m\"01.234.567/0001-89\"\x1b[0m")
         );
         assert!(colored.contains("\x1b[32m\"Praça \\\"A\\\"\"\x1b[0m"));
         assert!(colored.contains("\x1b[35mtrue\x1b[0m"));
         assert!(colored.contains("\x1b[33m-12.5\x1b[0m"));
-        assert_eq!(render(Some(&result), false), result.to_string());
-        assert_eq!(render(None, true), "\x1b[35mnull\x1b[0m");
+        assert!(colored.ends_with("\n  \x1b[94m\"elapsed\"\x1b[0m: \x1b[33m12\x1b[0m\n}"));
+        assert!(render(Some(&result), false, 12).ends_with(",\"elapsed\":12}"));
+        for (digits, formatted) in [
+            ("01234567", "01.234.567"),
+            ("012345670001", "01.234.567/0001"),
+        ] {
+            assert!(render(Some(&json!({"cnpj": digits})), true, 12).contains(formatted));
+        }
+        assert_eq!(render(None, true, 12), "\x1b[35mnull\x1b[0m");
     }
 }
