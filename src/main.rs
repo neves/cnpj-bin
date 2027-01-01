@@ -231,7 +231,12 @@ fn run(args: Vec<OsString>) -> Result<Option<Value>> {
 }
 
 fn render(result: Option<&Value>, terminal: bool) -> String {
-    let json = json!(result).to_string();
+    let value = json!(result);
+    let json = if terminal {
+        format!("{value:#}")
+    } else {
+        value.to_string()
+    };
     if let (true, Some(cnpj)) = (terminal, result.and_then(|row| row["cnpj"].as_str())) {
         let formatted = format!(
             "{}.{}.{}/{}-{}",
@@ -242,8 +247,8 @@ fn render(result: Option<&Value>, terminal: bool) -> String {
             &cnpj[12..]
         );
         return json.replacen(
-            &format!(r#""cnpj":"{cnpj}""#),
-            &format!("\"cnpj\":\"\x1b[1;36m{formatted}\x1b[0m\""),
+            &format!(r#""cnpj": "{cnpj}""#),
+            &format!("\"cnpj\": \"\x1b[1;36m{formatted}\x1b[0m\""),
             1,
         );
     }
@@ -272,7 +277,7 @@ mod tests {
         let result = json!({"cnpj": "01234567000189", "outro": "01234567000189"});
         assert_eq!(
             render(Some(&result), true),
-            "{\"cnpj\":\"\x1b[1;36m01.234.567/0001-89\x1b[0m\",\"outro\":\"01234567000189\"}"
+            "{\n  \"cnpj\": \"\x1b[1;36m01.234.567/0001-89\x1b[0m\",\n  \"outro\": \"01234567000189\"\n}"
         );
         assert_eq!(render(Some(&result), false), result.to_string());
         assert_eq!(render(None, true), "null");

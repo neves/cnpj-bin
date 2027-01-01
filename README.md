@@ -23,7 +23,7 @@ A consulta é local. `CNPJ_DATA_PATH` aponta para o diretório dos Parquets e te
 
 O JSON inclui `cnpj`, os registros de `empresas`, `socios` e `simples` vinculados à raiz, e os `estabelecimentos` vinculados ao CNPJ completo. Cada estabelecimento inclui `cadastro` e `anexo`, unidos pela posição das linhas nos Parquets. `dominios` inclui as linhas das seis tabelas de descrição correspondentes aos códigos encontrados, incluindo CNAEs secundários. As colunas e os valores textuais da fonte são preservados, inclusive os campos vazios e os zeros à esquerda. Tabelas sem correspondência aparecem como listas vazias.
 
-No terminal, o campo `cnpj` aparece em ciano e no formato `00.000.000/0000-00`. Ao redirecionar a saída ou usar um pipe, o comando emite JSON puro com 14 dígitos no campo `cnpj`.
+No terminal, o JSON usa indentação de dois espaços e o campo `cnpj` aparece em ciano e no formato `00.000.000/0000-00`. Ao redirecionar a saída ou usar um pipe, o comando emite JSON puro com 14 dígitos no campo `cnpj`.
 
 ## Verificação
 
