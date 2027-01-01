@@ -144,6 +144,9 @@ fn lookup_and_exit_codes() {
             &[&["Outra", "", "", ""]],
         ],
     );
+    let mut companies: Vec<&[&str]> = vec![&["00000001", "02", "00", "1,00"]; 8191];
+    let matching_company = [root, "01", "02", "1200,50"];
+    companies.extend([matching_company.as_slice(); 2]);
     write(
         p,
         "empresas",
@@ -155,7 +158,7 @@ fn lookup_and_exit_codes() {
         ],
         &[
             &[&["00000000", "02", "00", "1,00"]],
-            &[&[root, "01", "02", "1200,50"]],
+            &companies,
             &[&["99999999", "02", "00", "1,00"]],
         ],
     );
@@ -211,7 +214,7 @@ fn lookup_and_exit_codes() {
     );
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["cnpj"], "01.234.567/0001-89");
-    assert_eq!(result["empresas"].as_array().unwrap().len(), 1);
+    assert_eq!(result["empresas"].as_array().unwrap().len(), 2);
     assert_eq!(result["estabelecimentos"].as_array().unwrap().len(), 1);
     assert_eq!(
         result["estabelecimentos"][0]["endereco"]["logradouro"],

@@ -14,10 +14,11 @@ use std::{
     io::{self, IsTerminal},
     path::{Path, PathBuf},
     process::ExitCode,
+    thread,
     time::Instant,
 };
 
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
+type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 type Parquet = SerializedFileReader<File>;
 type LocatedRow = (usize, usize, Map<String, Value>);
 
@@ -280,13 +281,30 @@ fn root_rows(group: &dyn RowGroupReader, root: &[u8]) -> Result<std::ops::Range<
     let mut reader = text_column(group, 0)?;
     let count = group.metadata().num_rows() as usize;
     let mut keys: Vec<ByteArray> = Vec::new();
-    reader.read_records(count, Some(&mut Vec::new()), None, &mut keys)?;
-    (keys.len() == count)
-        .then_some(())
-        .ok_or("grupo de linhas sem raiz de CNPJ")?;
-    let start = keys.partition_point(|key| key.data() < root);
-    let end = start + keys[start..].partition_point(|key| key.data() == root);
-    Ok(start..end)
+    let mut levels = Vec::new();
+    let mut offset = 0;
+    let mut range = 0..0;
+    // Reaproveita o lote e para assim que a ordenação ultrapassa a raiz.
+    while offset < count {
+        keys.clear();
+        levels.clear();
+        let size = (count - offset).min(8192);
+        reader.read_records(size, Some(&mut levels), None, &mut keys)?;
+        (keys.len() == size)
+            .then_some(())
+            .ok_or("grupo de linhas sem raiz de CNPJ")?;
+        let start = keys.partition_point(|key| key.data() < root);
+        let end = start + keys[start..].partition_point(|key| key.data() == root);
+        if range.is_empty() {
+            range.start = offset + start;
+        }
+        range.end = offset + end;
+        if end < size {
+            break;
+        }
+        offset += size;
+    }
+    Ok(range)
 }
 
 fn matching(reader: &Parquet, root: &str) -> Result<Vec<LocatedRow>> {
@@ -371,22 +389,11 @@ fn company_rows(dir: &Path, table: &str, root: &str) -> Result<Vec<Value>> {
         .collect())
 }
 
-fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
-    let root = &cnpj[..8];
-    let establishments = open(dir, "estabelecimentos")?;
-    let order = cnpj.get(8..12);
-    let dv = cnpj.get(12..14);
-    let mut matches = matching(&establishments, root)?
-        .into_iter()
-        .filter(|(_, _, row)| {
-            order.is_none_or(|order| row.get("cnpj_ordem").and_then(Value::as_str) == Some(order))
-                && dv.is_none_or(|dv| row.get("cnpj_dv").and_then(Value::as_str) == Some(dv))
-        })
-        .peekable();
-    if matches.peek().is_none() {
-        return Ok(None);
-    }
-
+fn load_branches(
+    dir: &Path,
+    establishments: &Parquet,
+    mut matches: std::iter::Peekable<impl Iterator<Item = LocatedRow>>,
+) -> Result<Vec<Value>> {
     let annex = open(dir, "estabelecimentos-anexo")?;
     if establishments.metadata().num_row_groups() != annex.metadata().num_row_groups() {
         return Err("cadastro e anexo têm quantidades diferentes de grupos de linhas".into());
@@ -412,10 +419,39 @@ fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
                 .map(|((_, row), extension)| group_establishment(row, extension)),
         );
     }
+    Ok(branches)
+}
 
-    let companies = company_rows(dir, "empresas", root)?;
-    let partners = company_rows(dir, "socios", root)?;
-    let taxes = company_rows(dir, "simples", root)?;
+fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
+    let root = &cnpj[..8];
+    let establishments = open(dir, "estabelecimentos")?;
+    let order = cnpj.get(8..12);
+    let dv = cnpj.get(12..14);
+    let mut matches = matching(&establishments, root)?
+        .into_iter()
+        .filter(|(_, _, row)| {
+            order.is_none_or(|order| row.get("cnpj_ordem").and_then(Value::as_str) == Some(order))
+                && dv.is_none_or(|dv| row.get("cnpj_dv").and_then(Value::as_str) == Some(dv))
+        })
+        .peekable();
+    if matches.peek().is_none() {
+        return Ok(None);
+    }
+
+    let (branches, companies, partners, taxes) = thread::scope(|scope| {
+        let worker = scope.spawn(|| -> Result<_> {
+            Ok((
+                company_rows(dir, "empresas", root)?,
+                company_rows(dir, "simples", root)?,
+            ))
+        });
+        let branches = load_branches(dir, &establishments, matches)?;
+        let partners = company_rows(dir, "socios", root)?;
+        let (companies, taxes) = worker
+            .join()
+            .expect("consulta de empresas e Simples interrompida")?;
+        Ok::<_, Box<dyn Error + Send + Sync>>((branches, companies, partners, taxes))
+    })?;
 
     let mut domains = serde_json::Map::new();
     for (table, codes) in [
