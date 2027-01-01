@@ -43,7 +43,7 @@ fn write(dir: &Path, table: &str, columns: &[&str], groups: &[&[&[&str]]]) {
 fn cli(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_cnpj"))
         .current_dir(dir)
-        .env_remove("CNPJ_DADOS")
+        .env_remove("CNPJ_DATA_PATH")
         .args(args)
         .output()
         .unwrap()
@@ -52,7 +52,9 @@ fn cli(dir: &Path, args: &[&str]) -> Output {
 #[test]
 fn lookup_and_exit_codes() {
     let dir = tempdir().unwrap();
-    let p = dir.path();
+    let data = dir.path().join("tmp/data");
+    std::fs::create_dir_all(&data).unwrap();
+    let p = data.as_path();
     let root = "01234567";
     let columns = [
         "cnpj_basico",
@@ -139,7 +141,7 @@ fn lookup_and_exit_codes() {
         write(p, table, &["codigo", "descricao"], &[&rows]);
     }
 
-    let output = cli(p, &["01.234.567/0001-89"]);
+    let output = cli(dir.path(), &["01.234.567/0001-89"]);
     assert!(
         output.status.success(),
         "{}",
@@ -166,36 +168,36 @@ fn lookup_and_exit_codes() {
     assert_eq!(result["dominios"]["paises"][0]["codigo"], "003");
 
     let configured = Command::new(env!("CARGO_BIN_EXE_cnpj"))
-        .env("CNPJ_DADOS", p)
+        .env("CNPJ_DATA_PATH", p)
         .arg("01234567000189")
         .output()
         .unwrap();
     assert_eq!(configured.stdout, output.stdout);
 
-    let absent = cli(p, &["01234567000199"]);
+    let absent = cli(dir.path(), &["01234567000199"]);
     assert_eq!(absent.status.code(), Some(1));
     assert_eq!(absent.stdout, b"null\n");
-    assert_eq!(cli(p, &["99999999000199"]).status.code(), Some(1));
+    assert_eq!(cli(dir.path(), &["99999999000199"]).status.code(), Some(1));
     for args in [
         &[][..],
         &["123"][..],
         &["0123456700018a"][..],
         &["01.234.567/0001-8a"][..],
     ] {
-        let output = cli(p, args);
+        let output = cli(dir.path(), args);
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
     }
 
     write(p, "estabelecimentos-anexo", &annex, &[&[&["", "", ""]]]);
-    assert_eq!(cli(p, &["01234567000189"]).status.code(), Some(2));
+    assert_eq!(cli(dir.path(), &["01234567000189"]).status.code(), Some(2));
     write(
         p,
         "estabelecimentos-anexo",
         &annex,
         &[&[&["", "", ""]], &[&["", "", ""]], &[&["", "", ""]]],
     );
-    assert_eq!(cli(p, &["01234567000189"]).status.code(), Some(2));
+    assert_eq!(cli(dir.path(), &["01234567000189"]).status.code(), Some(2));
     std::fs::remove_file(p.join("estabelecimentos-anexo.parquet")).unwrap();
-    assert_eq!(cli(p, &["01234567000189"]).status.code(), Some(2));
+    assert_eq!(cli(dir.path(), &["01234567000189"]).status.code(), Some(2));
 }

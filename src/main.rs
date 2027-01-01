@@ -220,12 +220,12 @@ fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
 
 fn run(args: Vec<OsString>) -> Result<Option<Value>> {
     let [_, input] = args.as_slice() else {
-        return Err("uso: cnpj <CNPJ> (diretório dos Parquets em CNPJ_DADOS)".into());
+        return Err("uso: cnpj <CNPJ> (diretório dos Parquets em CNPJ_DATA_PATH)".into());
     };
     let cnpj = normalize(input.to_str().ok_or("CNPJ inválido")?)?;
-    let dir = env::var_os("CNPJ_DADOS")
+    let dir = env::var_os("CNPJ_DATA_PATH")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+        .unwrap_or_else(|| PathBuf::from("./tmp/data"));
     lookup(&dir, &cnpj)
 }
 
