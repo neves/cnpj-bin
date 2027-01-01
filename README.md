@@ -34,5 +34,5 @@ Cada estabelecimento inclui seu CNPJ completo formatado. O campo `cnpj` no topo 
 ```sh
 mise exec -- rustup component add llvm-tools-preview
 mise exec -- cargo install cargo-llvm-cov --locked
-mise exec -- cargo llvm-cov --locked --all-targets --fail-under-lines 100 --fail-under-functions 100
+mise exec -- cargo llvm-cov --locked --all-targets --fail-under-regions 100 --fail-under-lines 100 --fail-under-functions 100
 ```

@@ -11,4 +11,4 @@ jobs:
       - run: mise exec -- cargo install cargo-llvm-cov --locked
       - run: mise exec -- cargo fmt --check
       - run: mise exec -- cargo clippy --locked --all-targets -- -D warnings
-      - run: mise exec -- cargo llvm-cov --locked --all-targets --fail-under-lines 100 --fail-under-functions 100
+      - run: mise exec -- cargo llvm-cov --locked --all-targets --fail-under-regions 100 --fail-under-lines 100 --fail-under-functions 100

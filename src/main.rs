@@ -2,8 +2,7 @@ use parquet::file::reader::{FileReader, RowGroupReader, SerializedFileReader};
 use parquet::{
     column::reader::ColumnReader,
     data_type::ByteArray,
-    record::{Field, Row, RowAccessor},
-    schema::types::Type,
+    record::{Field, Row},
 };
 use serde_json::{Map, Value, json};
 use std::{
@@ -185,7 +184,7 @@ fn group_establishment(mut row: Map<String, Value>, annex: Map<String, Value>) -
 fn open(dir: &Path, table: &str) -> Result<Parquet> {
     let path = dir.join(format!("{table}.parquet"));
     let file = File::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(SerializedFileReader::new(file)?)
+    SerializedFileReader::new(file).map_err(Into::into)
 }
 
 fn normalize(input: &str) -> Result<String> {
@@ -237,24 +236,28 @@ fn text_column(
     group: &dyn RowGroupReader,
     index: usize,
 ) -> Result<parquet::column::reader::ColumnReaderImpl<parquet::data_type::ByteArrayType>> {
-    match group.get_column_reader(index)? {
-        ColumnReader::ByteArrayColumnReader(reader) => Ok(reader),
-        _ => Err("coluna Parquet não textual".into()),
-    }
+    group
+        .get_column_reader(index)
+        .map_err(Into::into)
+        .and_then(|reader| match reader {
+            ColumnReader::ByteArrayColumnReader(reader) => Ok(reader),
+            _ => Err("coluna Parquet não textual".into()),
+        })
 }
 
 // As tabelas de consulta são colunas UTF-8 planas, obrigatórias ou opcionais.
 fn selected_rows(
     group: &dyn RowGroupReader,
-    indices: impl Iterator<Item = usize> + Clone,
+    indices: &mut dyn Iterator<Item = usize>,
 ) -> Result<Vec<Map<String, Value>>> {
-    let mut rows: Vec<_> = indices.clone().map(|_| Vec::new()).collect();
+    let mut rows: Vec<_> = indices.map(|index| (index, Vec::new())).collect();
     for (index, column) in group.metadata().schema_descr().columns().iter().enumerate() {
         let mut reader = text_column(group, index)?;
         let mut next = 0;
         let mut levels = Vec::new();
         let mut values = Vec::new();
-        for (row, index) in rows.iter_mut().zip(indices.clone()) {
+        for (index, row) in &mut rows {
+            let index = *index;
             let skip = index - next;
             (reader.skip_records(skip)? == skip)
                 .then_some(())
@@ -273,19 +276,19 @@ fn selected_rows(
     }
     Ok(rows
         .into_iter()
-        .map(|fields| row_json(&Row::new(fields)))
+        .map(|(_, fields)| row_json(&Row::new(fields)))
         .collect())
 }
 
-fn root_rows(group: &dyn RowGroupReader, root: &[u8]) -> Result<std::ops::Range<usize>> {
+fn read_roots(
+    group: &dyn RowGroupReader,
+    count: usize,
+    consume: &mut dyn FnMut(&[ByteArray]) -> bool,
+) -> Result<()> {
     let mut reader = text_column(group, 0)?;
-    let count = group.metadata().num_rows() as usize;
-    let mut keys: Vec<ByteArray> = Vec::new();
+    let mut keys = Vec::new();
     let mut levels = Vec::new();
-    let mut offset = 0;
-    let mut range = 0..0;
-    // Reaproveita o lote e para assim que a ordenação ultrapassa a raiz.
-    while offset < count {
+    for offset in (0..count).step_by(8192) {
         keys.clear();
         levels.clear();
         let size = (count - offset).min(8192);
@@ -293,26 +296,40 @@ fn root_rows(group: &dyn RowGroupReader, root: &[u8]) -> Result<std::ops::Range<
         (keys.len() == size)
             .then_some(())
             .ok_or("grupo de linhas sem raiz de CNPJ")?;
+        if !consume(&keys) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn root_rows(group: &dyn RowGroupReader, root: &[u8]) -> Result<std::ops::Range<usize>> {
+    let mut offset = 0;
+    let mut range = 0..0;
+    // Reaproveita o lote e para assim que a ordenação ultrapassa a raiz.
+    read_roots(group, group.metadata().num_rows() as usize, &mut |keys| {
         let start = keys.partition_point(|key| key.data() < root);
         let end = start + keys[start..].partition_point(|key| key.data() == root);
         if range.is_empty() {
             range.start = offset + start;
         }
         range.end = offset + end;
-        if end < size {
-            break;
-        }
-        offset += size;
-    }
-    Ok(range)
+        offset += keys.len();
+        end == keys.len()
+    })
+    .map(|()| range)
 }
 
 fn matching(reader: &Parquet, root: &str) -> Result<Vec<LocatedRow>> {
-    let schema = reader.metadata().file_metadata().schema();
-    let key = schema.get_fields().first().ok_or("schema sem colunas")?;
-    let key_schema = Type::group_type_builder(schema.name())
-        .with_fields(vec![key.clone()])
-        .build()?;
+    if reader
+        .metadata()
+        .file_metadata()
+        .schema_descr()
+        .num_columns()
+        == 0
+    {
+        return Err("schema sem colunas".into());
+    }
     let mut lo = 0;
     let mut hi = reader.num_row_groups();
     // A fonte ordena as linhas pela raiz. O grupo anterior à primeira
@@ -334,12 +351,15 @@ fn matching(reader: &Parquet, root: &str) -> Result<Vec<LocatedRow>> {
             }
             continue;
         }
-        let group = reader.get_row_group(mid)?;
-        let row = group
-            .get_row_iter(Some(key_schema.clone()))?
-            .next()
-            .ok_or("grupo sem linhas")??;
-        if row.get_string(0)?.as_str() < root {
+        let group = reader
+            .get_row_group(mid)
+            .expect("grupo válido; filtros Bloom desabilitados");
+        let mut precedes = false;
+        read_roots(group.as_ref(), 1, &mut |keys| {
+            precedes = keys[0].data() < root.as_bytes();
+            false
+        })?;
+        if precedes {
             lo = mid + 1;
         } else {
             hi = mid;
@@ -364,10 +384,12 @@ fn matching(reader: &Parquet, root: &str) -> Result<Vec<LocatedRow>> {
                 continue;
             }
         }
-        let row_group = reader.get_row_group(group)?;
+        let row_group = reader
+            .get_row_group(group)
+            .expect("grupo válido; filtros Bloom desabilitados");
         let indices = root_rows(row_group.as_ref(), root.as_bytes())?;
         if !indices.is_empty() {
-            let rows = selected_rows(row_group.as_ref(), indices.clone())?;
+            let rows = selected_rows(row_group.as_ref(), &mut indices.clone())?;
             matches.extend(
                 indices
                     .clone()
@@ -400,7 +422,9 @@ fn load_branches(
     }
     let mut branches = Vec::new();
     while let Some(&(group, _, _)) = matches.peek() {
-        let annex_group = annex.get_row_group(group)?;
+        let annex_group = annex
+            .get_row_group(group)
+            .expect("grupo válido; filtros Bloom desabilitados");
         if annex_group.metadata().num_rows()
             != establishments.metadata().row_group(group).num_rows()
         {
@@ -410,8 +434,10 @@ fn load_branches(
         while let Some((_, index, row)) = matches.next_if(|&(id, _, _)| id == group) {
             batch.push((index, row));
         }
-        let extensions =
-            selected_rows(annex_group.as_ref(), batch.iter().map(|(index, _)| *index))?;
+        let extensions = selected_rows(
+            annex_group.as_ref(),
+            &mut batch.iter().map(|(index, _)| *index),
+        )?;
         branches.extend(
             batch
                 .into_iter()
@@ -518,14 +544,20 @@ fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
         let codes: std::collections::HashSet<_> =
             codes.into_iter().filter(|code| !code.is_empty()).collect();
         let mut entries = Vec::new();
-        for row in open(dir, table)?.get_row_iter(None)? {
-            let row = Value::Object(row_json(&row?));
-            if row["codigo"]
-                .as_str()
-                .is_some_and(|code| codes.contains(code))
-            {
-                entries.push(row);
-            }
+        let dictionary = open(dir, table)?;
+        for group in 0..dictionary.num_row_groups() {
+            let group = dictionary
+                .get_row_group(group)
+                .expect("grupo válido; filtros Bloom desabilitados");
+            let rows = selected_rows(
+                group.as_ref(),
+                &mut (0..group.metadata().num_rows() as usize),
+            )?;
+            entries.extend(rows.into_iter().filter(|row| {
+                row.get("codigo")
+                    .and_then(Value::as_str)
+                    .is_some_and(|code| codes.contains(code))
+            }));
         }
         domains.insert(table.into(), json!(entries));
     }

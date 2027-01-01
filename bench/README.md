@@ -59,3 +59,7 @@ Para repetir a medição, use Python 3 em Linux e os Parquets da competência 20
 mise exec -- cargo build --release --locked
 python3 bench/medir.py target/release/cnpj
 ```
+
+## Verificação após ampliar a cobertura
+
+A versão com 100% de cobertura de regiões mantém as quatro threads antecipadas. Ela compartilha a leitura de raízes e usa o leitor seletivo também nas tabelas de domínio. Em duas rodadas completas, as médias ficaram entre 106,4 e 115,4 ms a frio e entre 78,6 e 88,0 ms a quente. O limite de 100 ms foi atendido por 4 a 7 de 27 consultas a frio e por 21 a 27 de 27 a quente. O binário medido tem 2.701.032 bytes. A versão anterior (`935621e`) repetiu médias de 100,5 ms a frio e 77,2 ms a quente nesta sessão.

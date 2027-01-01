@@ -1,6 +1,8 @@
 use parquet::{
     data_type::{ByteArray, ByteArrayType, Int32Type},
+    file::metadata::ParquetMetaDataWriter,
     file::properties::{EnabledStatistics, WriterProperties},
+    file::reader::{FileReader, SerializedFileReader},
     file::writer::SerializedFileWriter,
     schema::parser::parse_message_type,
 };
@@ -17,7 +19,8 @@ fn write(dir: &Path, table: &str, columns: &[&str], groups: &[&[&[&str]]]) {
     let fields = columns
         .iter()
         .map(|name| match *name {
-            "correio_eletronico" => "OPTIONAL BINARY correio_eletronico (UTF8);".into(),
+            "correio_eletronico" | "raiz_opcional" => format!("OPTIONAL BINARY {name} (UTF8);"),
+            "binario" => "REQUIRED BINARY binario;".into(),
             "coluna_invalida" => "REQUIRED INT32 coluna_invalida;".into(),
             _ => format!("REQUIRED BINARY {name} (UTF8);"),
         })
@@ -26,7 +29,8 @@ fn write(dir: &Path, table: &str, columns: &[&str], groups: &[&[&[&str]]]) {
     let schema = parse_message_type(&format!("message dados {{ {fields} }}")).unwrap();
     let file = File::create(dir.join(format!("{table}.parquet"))).unwrap();
     let mut props = WriterProperties::builder();
-    if table == "estabelecimentos" {
+    if table == "estabelecimentos" || columns == ["coluna_invalida"] || columns == ["raiz_opcional"]
+    {
         props = props.set_statistics_enabled(EnabledStatistics::None);
     }
     let mut writer =
@@ -42,7 +46,13 @@ fn write(dir: &Path, table: &str, columns: &[&str], groups: &[&[&[&str]]]) {
                         .write_batch(&vec![0; rows.len()], None, None)
                         .unwrap();
                 }
-                "correio_eletronico" => {
+                "binario" => {
+                    column
+                        .typed::<ByteArrayType>()
+                        .write_batch(&vec![ByteArray::from(vec![255]); rows.len()], None, None)
+                        .unwrap();
+                }
+                "correio_eletronico" | "raiz_opcional" => {
                     let levels: Vec<_> = rows
                         .iter()
                         .map(|row| i16::from(!row[index].is_empty()))
@@ -308,6 +318,90 @@ fn lookup_and_exit_codes() {
         assert!(output.stdout.is_empty());
     }
 
+    for table in ["empresas", "socios", "simples", "cnaes", "estabelecimentos"] {
+        let path = p.join(format!("{table}.parquet"));
+        let original = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(cli(dir.path(), &["01234567000189"]).status.code(), Some(2));
+        std::fs::write(path, original).unwrap();
+    }
+    let corrupt_column = |table: &str, group: usize, column: usize| {
+        let path = p.join(format!("{table}.parquet"));
+        let mut bytes = std::fs::read(&path).unwrap();
+        let original = bytes.clone();
+        let reader = SerializedFileReader::new(File::open(&path).unwrap()).unwrap();
+        let (offset, length) = reader
+            .metadata()
+            .row_group(group)
+            .column(column)
+            .byte_range();
+        bytes[offset as usize..(offset + length) as usize].fill(255);
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(cli(dir.path(), &["01234567000189"]).status.code(), Some(2));
+        std::fs::write(path, original).unwrap();
+    };
+    corrupt_column("estabelecimentos", 1, 0);
+    corrupt_column("estabelecimentos", 1, 1);
+    corrupt_column("estabelecimentos-anexo", 1, 0);
+    corrupt_column("cnaes", 0, 0);
+    corrupt_column("empresas", 1, 0);
+    let companies_path = p.join("empresas.parquet");
+    let companies_original = std::fs::read(&companies_path).unwrap();
+    for col in ["coluna_invalida", "raiz_opcional"] {
+        write(p, "empresas", &[col], &[&[&[""]]]);
+        assert_eq!(cli(dir.path(), &["01234567000189"]).status.code(), Some(2));
+    }
+    write(p, "empresas", &[], &[]);
+    assert_eq!(cli(dir.path(), &["01234567000189"]).status.code(), Some(2));
+    std::fs::write(&companies_path, "Parquet inválido").unwrap();
+    assert_eq!(cli(dir.path(), &["01234567000189"]).status.code(), Some(2));
+    std::fs::write(companies_path, companies_original).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let invalid = Command::new(env!("CARGO_BIN_EXE_cnpj"))
+            .arg(std::ffi::OsStr::from_bytes(&[255]))
+            .output()
+            .unwrap();
+        assert_eq!(invalid.status.code(), Some(2));
+    }
+    // Um anexo com rodapé alinhado, mas dados truncados no grupo central.
+    write(
+        p,
+        "estabelecimentos-anexo",
+        &annex,
+        &[
+            &[&["", "", "", ""]],
+            &[&["", "", "", ""]],
+            &[&["", "", "", ""]],
+        ],
+    );
+    let annex_path = p.join("estabelecimentos-anexo.parquet");
+    let reader = SerializedFileReader::new(File::open(&annex_path).unwrap()).unwrap();
+    let mut groups = reader.metadata().row_groups().to_vec();
+    groups[1] = groups[1]
+        .clone()
+        .into_builder()
+        .set_num_rows(3)
+        .build()
+        .unwrap();
+    let metadata = reader
+        .metadata()
+        .clone()
+        .into_builder()
+        .set_row_groups(groups)
+        .build();
+    ParquetMetaDataWriter::new(
+        File::options().append(true).open(&annex_path).unwrap(),
+        &metadata,
+    )
+    .finish()
+    .unwrap();
+    for cnpj in ["01234567000100", "01234567000189"] {
+        let output = cli(dir.path(), &[cnpj]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("linha Parquet ausente"));
+    }
     write(p, "estabelecimentos-anexo", &annex, &[&[&["", "", "", ""]]]);
     assert_eq!(cli(dir.path(), &["01234567000189"]).status.code(), Some(2));
     write(
@@ -330,6 +424,13 @@ fn lookup_and_exit_codes() {
     let invalid = cli(dir.path(), &["01234567000189"]);
     assert_eq!(invalid.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("coluna Parquet não textual"));
+    write(
+        p,
+        "estabelecimentos-anexo",
+        &["binario"],
+        &[&[&[""]], &[&[""], &[""], &[""]], &[&[""]]],
+    );
+    assert_eq!(cli(dir.path(), &["01234567000189"]).status.code(), Some(2));
     assert_eq!(cli(dir.path(), &["50000000"]).status.code(), Some(1));
     std::fs::remove_file(p.join("estabelecimentos-anexo.parquet")).unwrap();
     assert_eq!(cli(dir.path(), &["01234567000189"]).status.code(), Some(2));
