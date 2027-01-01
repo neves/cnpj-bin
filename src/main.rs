@@ -13,6 +13,7 @@ use std::{
     io::{self, IsTerminal},
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::Mutex,
     thread,
     time::Instant,
 };
@@ -20,6 +21,41 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 type Parquet = SerializedFileReader<File>;
 type LocatedRow = (usize, usize, Map<String, Value>);
+
+struct Profile {
+    origin: Instant,
+    events: Option<Mutex<Vec<Value>>>,
+}
+
+struct Span<'a> {
+    profile: &'a Profile,
+    stage: &'static str,
+    table: Option<&'a str>,
+    start: Instant,
+}
+
+impl Profile {
+    fn span<'a>(&'a self, stage: &'static str, table: Option<&'a str>) -> Option<Span<'a>> {
+        self.events.as_ref().map(|_| Span {
+            profile: self,
+            stage,
+            table,
+            start: Instant::now(),
+        })
+    }
+}
+
+impl Drop for Span<'_> {
+    fn drop(&mut self) {
+        let end = Instant::now();
+        let elapsed = end.duration_since(self.start).as_secs_f64() * 1000.0;
+        let offset = self.start.duration_since(self.profile.origin).as_secs_f64() * 1000.0;
+        let events = self.profile.events.as_ref().expect("perfil habilitado");
+        events.lock().expect("perfil indisponível").push(json!({
+            "etapa": self.stage, "tabela": self.table, "inicio_ms": offset, "duracao_ms": elapsed,
+        }));
+    }
+}
 
 fn row_json(row: &Row) -> Map<String, Value> {
     row.get_column_iter()
@@ -181,7 +217,8 @@ fn group_establishment(mut row: Map<String, Value>, annex: Map<String, Value>) -
     Value::Object(row)
 }
 
-fn open(dir: &Path, table: &str) -> Result<Parquet> {
+fn open(dir: &Path, table: &str, profile: &Profile) -> Result<Parquet> {
+    let _span = profile.span("abrir_parquet", Some(table));
     let path = dir.join(format!("{table}.parquet"));
     let file = File::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     SerializedFileReader::new(file).map_err(Into::into)
@@ -320,7 +357,13 @@ fn root_rows(group: &dyn RowGroupReader, root: &[u8]) -> Result<std::ops::Range<
     .map(|()| range)
 }
 
-fn matching(reader: &Parquet, root: &str) -> Result<Vec<LocatedRow>> {
+fn matching(
+    reader: &Parquet,
+    root: &str,
+    table: &str,
+    profile: &Profile,
+) -> Result<Vec<LocatedRow>> {
+    let groups = profile.span("localizar_grupo", Some(table));
     if reader
         .metadata()
         .file_metadata()
@@ -366,6 +409,7 @@ fn matching(reader: &Parquet, root: &str) -> Result<Vec<LocatedRow>> {
         }
     }
 
+    drop(groups);
     let mut matches = Vec::new();
     for group in lo.saturating_sub(1)..reader.num_row_groups() {
         if let Some(stats) = reader.metadata().row_group(group).column(0).statistics() {
@@ -387,8 +431,12 @@ fn matching(reader: &Parquet, root: &str) -> Result<Vec<LocatedRow>> {
         let row_group = reader
             .get_row_group(group)
             .expect("grupo válido; filtros Bloom desabilitados");
-        let indices = root_rows(row_group.as_ref(), root.as_bytes())?;
+        let indices = {
+            let _span = profile.span("buscar_raiz", Some(table));
+            root_rows(row_group.as_ref(), root.as_bytes())?
+        };
         if !indices.is_empty() {
+            let _span = profile.span("decodificar_linhas", Some(table));
             let rows = selected_rows(row_group.as_ref(), &mut indices.clone())?;
             matches.extend(
                 indices
@@ -404,8 +452,8 @@ fn matching(reader: &Parquet, root: &str) -> Result<Vec<LocatedRow>> {
     Ok(matches)
 }
 
-fn company_rows(dir: &Path, table: &str, root: &str) -> Result<Vec<Value>> {
-    Ok(matching(&open(dir, table)?, root)?
+fn company_rows(dir: &Path, table: &str, root: &str, profile: &Profile) -> Result<Vec<Value>> {
+    Ok(matching(&open(dir, table, profile)?, root, table, profile)?
         .into_iter()
         .map(|(_, _, row)| Value::Object(row))
         .collect())
@@ -415,8 +463,10 @@ fn load_branches(
     dir: &Path,
     establishments: &Parquet,
     mut matches: std::iter::Peekable<impl Iterator<Item = LocatedRow>>,
+    profile: &Profile,
 ) -> Result<Vec<Value>> {
-    let annex = open(dir, "estabelecimentos-anexo")?;
+    let annex = open(dir, "estabelecimentos-anexo", profile)?;
+    let _span = profile.span("ler_e_juntar_anexo", Some("estabelecimentos-anexo"));
     if establishments.metadata().num_row_groups() != annex.metadata().num_row_groups() {
         return Err("cadastro e anexo têm quantidades diferentes de grupos de linhas".into());
     }
@@ -448,16 +498,16 @@ fn load_branches(
     Ok(branches)
 }
 
-fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
+fn lookup(dir: &Path, cnpj: &str, profile: &Profile) -> Result<Option<Value>> {
     let root = &cnpj[..8];
     let Some((branches, companies, partners, taxes)) = thread::scope(|scope| -> Result<_> {
-        let companies = scope.spawn(|| company_rows(dir, "empresas", root));
-        let partners = scope.spawn(|| company_rows(dir, "socios", root));
-        let taxes = scope.spawn(|| company_rows(dir, "simples", root));
-        let establishments = open(dir, "estabelecimentos")?;
+        let companies = scope.spawn(|| company_rows(dir, "empresas", root, profile));
+        let partners = scope.spawn(|| company_rows(dir, "socios", root, profile));
+        let taxes = scope.spawn(|| company_rows(dir, "simples", root, profile));
+        let establishments = open(dir, "estabelecimentos", profile)?;
         let order = cnpj.get(8..12);
         let dv = cnpj.get(12..14);
-        let mut matches = matching(&establishments, root)?
+        let mut matches = matching(&establishments, root, "estabelecimentos", profile)?
             .into_iter()
             .filter(|(_, _, row)| {
                 order.is_none_or(|order| {
@@ -468,7 +518,7 @@ fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
         if matches.peek().is_none() {
             return Ok(None);
         }
-        let branches = load_branches(dir, &establishments, matches)?;
+        let branches = load_branches(dir, &establishments, matches, profile)?;
         let companies = companies
             .join()
             .expect("consulta de empresas interrompida")?;
@@ -544,7 +594,8 @@ fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
         let codes: std::collections::HashSet<_> =
             codes.into_iter().filter(|code| !code.is_empty()).collect();
         let mut entries = Vec::new();
-        let dictionary = open(dir, table)?;
+        let dictionary = open(dir, table, profile)?;
+        let _span = profile.span("ler_dominio", Some(table));
         for group in 0..dictionary.num_row_groups() {
             let group = dictionary
                 .get_row_group(group)
@@ -562,6 +613,7 @@ fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
         domains.insert(table.into(), json!(entries));
     }
 
+    let _span = profile.span("montar_resultado", None);
     let first = &branches[0]["cnpj"];
     let found = if branches.iter().all(|branch| branch["cnpj"] == *first) {
         first.clone()
@@ -580,7 +632,7 @@ fn lookup(dir: &Path, cnpj: &str) -> Result<Option<Value>> {
     Ok(Some(result))
 }
 
-fn run(args: Vec<OsString>) -> Result<Option<Value>> {
+fn run(args: Vec<OsString>, profile: &Profile) -> Result<Option<Value>> {
     let [_, input] = args.as_slice() else {
         return Err("uso: cnpj <CNPJ> (diretório dos Parquets em CNPJ_DATA_PATH)".into());
     };
@@ -588,7 +640,7 @@ fn run(args: Vec<OsString>) -> Result<Option<Value>> {
     let dir = env::var_os("CNPJ_DATA_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("./tmp/data"));
-    lookup(&dir, &cnpj)
+    lookup(&dir, &cnpj, profile)
 }
 
 fn highlight_json(json: &str, cnpj_value: Option<usize>) -> String {
@@ -666,20 +718,36 @@ fn render(result: Option<&Value>, terminal: bool, elapsed: u128) -> String {
 
 fn main() -> ExitCode {
     let start = Instant::now();
-    match run(env::args_os().collect()) {
+    let profile = Profile {
+        origin: start,
+        events: (env::var_os("CNPJ_PROFILE").as_deref() == Some(std::ffi::OsStr::new("1")))
+            .then(|| Mutex::new(Vec::new())),
+    };
+    let result = {
+        let _span = profile.span("consulta", None);
+        run(env::args_os().collect(), &profile)
+    };
+    let status = match result {
         Ok(result) => {
             let elapsed = start.elapsed().as_millis();
-            println!(
-                "{}",
+            let output = {
+                let _span = profile.span("renderizar_json", None);
                 render(result.as_ref(), io::stdout().is_terminal(), elapsed)
-            );
+            };
+            let _span = profile.span("escrever_stdout", None);
+            println!("{output}");
             ExitCode::from(u8::from(result.is_none()))
         }
         Err(error) => {
             eprintln!("{error}");
             ExitCode::from(2)
         }
+    };
+    if let Some(events) = profile.events {
+        let events = events.into_inner().expect("perfil indisponível");
+        eprintln!("{}", json!({"perfil_cnpj": events}));
     }
+    status
 }
 
 #[cfg(test)]

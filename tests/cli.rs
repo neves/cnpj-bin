@@ -87,6 +87,7 @@ fn cli(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_cnpj"))
         .current_dir(dir)
         .env_remove("CNPJ_DATA_PATH")
+        .env_remove("CNPJ_PROFILE")
         .args(args)
         .output()
         .unwrap()
@@ -289,6 +290,38 @@ fn lookup_and_exit_codes() {
         assert_eq!(result["estabelecimentos"].as_array().unwrap().len(), count);
     }
     assert_eq!(cli(dir.path(), &["01.234.567/00-1"]).status.code(), Some(2));
+
+    let profiled = Command::new(env!("CARGO_BIN_EXE_cnpj"))
+        .env("CNPJ_DATA_PATH", p)
+        .env("CNPJ_PROFILE", "1")
+        .arg("01234567000189")
+        .output()
+        .unwrap();
+    assert!(profiled.status.success());
+    let profiled_json: Value = serde_json::from_slice(&profiled.stdout).unwrap();
+    assert_eq!(profiled_json["cnpj"], result["cnpj"]);
+    assert!(output.stderr.is_empty());
+    let profile: Value = serde_json::from_slice(&profiled.stderr).unwrap();
+    let events = profile["perfil_cnpj"].as_array().unwrap();
+    for stage in [
+        "abrir_parquet",
+        "localizar_grupo",
+        "buscar_raiz",
+        "decodificar_linhas",
+        "ler_e_juntar_anexo",
+        "ler_dominio",
+        "montar_resultado",
+        "consulta",
+        "renderizar_json",
+        "escrever_stdout",
+    ] {
+        assert!(
+            events.iter().any(|event| event["etapa"] == stage
+                && event["inicio_ms"].as_f64().unwrap() >= 0.0
+                && event["duracao_ms"].as_f64().unwrap() >= 0.0),
+            "{stage}"
+        );
+    }
 
     let configured = Command::new(env!("CARGO_BIN_EXE_cnpj"))
         .env("CNPJ_DATA_PATH", p)

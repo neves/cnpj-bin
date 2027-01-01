@@ -63,3 +63,11 @@ python3 bench/medir.py target/release/cnpj
 ## Verificação após ampliar a cobertura
 
 A versão com 100% de cobertura de regiões mantém as quatro threads antecipadas. Ela compartilha a leitura de raízes e usa o leitor seletivo também nas tabelas de domínio. Em duas rodadas completas, as médias ficaram entre 106,4 e 115,4 ms a frio e entre 78,6 e 88,0 ms a quente. O limite de 100 ms foi atendido por 4 a 7 de 27 consultas a frio e por 21 a 27 de 27 a quente. O binário medido tem 2.701.032 bytes. A versão anterior (`935621e`) repetiu médias de 100,5 ms a frio e 77,2 ms a quente nesta sessão.
+
+## Tempos por etapa
+
+```sh
+CNPJ_PROFILE=1 mise cnpj 00000000000191 > resultado.json 2> perfil.json
+```
+
+O perfil é um JSON em stderr com uma entrada por etapa e tabela. `inicio_ms` é o deslocamento desde o início do processo e `duracao_ms` é o tempo decorrido na etapa. Compare ambos para identificar as leituras paralelas que terminam por último. Somar as durações conta sobreposições entre threads. `consulta` mede a consulta completa, e `renderizar_json` e `escrever_stdout` medem a saída separadamente. O perfil inclui as etapas concluídas em consultas com erro, junto do diagnóstico de erro em stderr.
