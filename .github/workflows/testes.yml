@@ -1,0 +1,13 @@
+name: Testes
+on: [push, pull_request]
+
+jobs:
+  cobertura:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable && rustup component add llvm-tools-preview
+      - run: cargo install cargo-llvm-cov --locked
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo llvm-cov --locked --all-targets --fail-under-lines 100 --fail-under-functions 100

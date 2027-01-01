@@ -1,0 +1,15 @@
+[package]
+name = "cnpj-bin"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "cnpj"
+path = "src/main.rs"
+
+[dependencies]
+parquet = { version = "57.3.3", default-features = false, features = ["json", "zstd"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
