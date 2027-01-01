@@ -172,10 +172,13 @@ fn lookup_and_exit_codes() {
             "qualificacao_socio",
             "qualificacao_representante_legal",
         ],
-        &[&[
-            &[root, "Ana", "003", "03", "04"],
-            &[root, "João", "", "03", ""],
-        ]],
+        &[
+            &[&["00000000", "Outra pessoa", "", "", ""]],
+            &[
+                &[root, "Ana", "003", "03", "04"],
+                &[root, "João", "", "03", ""],
+            ],
+        ],
     );
     write(
         p,
