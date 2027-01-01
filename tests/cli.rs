@@ -150,7 +150,7 @@ fn lookup_and_exit_codes() {
             "data_opcao_mei",
             "data_opcao_simples",
         ],
-        &[&[&[root, " S ", "N", " 00000000 ", "20260101"]]],
+        &[&[&[root, " S ", "N", " 00000000 ", " 20260101 "]]],
     );
     for (table, codes) in [
         ("cnaes", &["001", "002", "003"][..]),
@@ -217,7 +217,7 @@ fn lookup_and_exit_codes() {
         result["simples"][0].get("data_opcao_mei"),
         Some(&Value::Null)
     );
-    assert_eq!(result["simples"][0]["data_opcao_simples"], "20260101");
+    assert_eq!(result["simples"][0]["data_opcao_simples"], "2026-01-01");
     assert_eq!(result["empresas"][0]["capital_social"], 1200.50);
     assert!(establishment.get("cadastro").is_none());
     assert!(establishment.get("anexo").is_none());

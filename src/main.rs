@@ -29,6 +29,14 @@ fn row_json(row: &Row) -> Map<String, Value> {
                 {
                     Value::Null
                 }
+                Field::Str(text)
+                    if name.starts_with("data_")
+                        && text.trim().len() == 8
+                        && text.trim().bytes().all(|byte| byte.is_ascii_digit()) =>
+                {
+                    let date = text.trim();
+                    Value::String(format!("{}-{}-{}", &date[..4], &date[4..6], &date[6..]))
+                }
                 Field::Str(text) if text.trim() != text => Value::String(text.trim().into()),
                 _ => field.to_json_value(),
             };
