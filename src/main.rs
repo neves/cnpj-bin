@@ -6,6 +6,7 @@ use std::{
     error::Error,
     ffi::OsString,
     fs::File,
+    io::{self, IsTerminal},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -229,15 +230,51 @@ fn run(args: Vec<OsString>) -> Result<Option<Value>> {
     lookup(&dir, &cnpj)
 }
 
+fn render(result: Option<&Value>, terminal: bool) -> String {
+    let json = json!(result).to_string();
+    if let (true, Some(cnpj)) = (terminal, result.and_then(|row| row["cnpj"].as_str())) {
+        let formatted = format!(
+            "{}.{}.{}/{}-{}",
+            &cnpj[..2],
+            &cnpj[2..5],
+            &cnpj[5..8],
+            &cnpj[8..12],
+            &cnpj[12..]
+        );
+        return json.replacen(
+            &format!(r#""cnpj":"{cnpj}""#),
+            &format!("\"cnpj\":\"\x1b[1;36m{formatted}\x1b[0m\""),
+            1,
+        );
+    }
+    json
+}
+
 fn main() -> ExitCode {
     match run(env::args_os().collect()) {
         Ok(result) => {
-            println!("{}", json!(result));
+            println!("{}", render(result.as_ref(), io::stdout().is_terminal()));
             ExitCode::from(u8::from(result.is_none()))
         }
         Err(error) => {
             eprintln!("{error}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_output_formats_and_colors_only_the_cnpj() {
+        let result = json!({"cnpj": "01234567000189", "outro": "01234567000189"});
+        assert_eq!(
+            render(Some(&result), true),
+            "{\"cnpj\":\"\x1b[1;36m01.234.567/0001-89\x1b[0m\",\"outro\":\"01234567000189\"}"
+        );
+        assert_eq!(render(Some(&result), false), result.to_string());
+        assert_eq!(render(None, true), "null");
     }
 }
