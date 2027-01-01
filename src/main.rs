@@ -230,14 +230,59 @@ fn run(args: Vec<OsString>) -> Result<Option<Value>> {
     lookup(&dir, &cnpj)
 }
 
+fn highlight_json(json: &str, cnpj_value: Option<usize>) -> String {
+    let mut output = String::with_capacity(json.len());
+    let mut chars = json.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        let color = match ch {
+            '"' => {
+                while let Some((_, ch)) = chars.next() {
+                    match ch {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+                if chars.peek().is_some_and(|(_, ch)| *ch == ':') {
+                    "\x1b[94m"
+                } else if cnpj_value == Some(start) {
+                    "\x1b[1;36m"
+                } else {
+                    "\x1b[32m"
+                }
+            }
+            '-' | '0'..='9' | 't' | 'f' | 'n' => {
+                while chars
+                    .next_if(|(_, ch)| ch.is_ascii_alphanumeric() || ".+-".contains(*ch))
+                    .is_some()
+                {}
+                if ch == '-' || ch.is_ascii_digit() {
+                    "\x1b[33m"
+                } else {
+                    "\x1b[35m"
+                }
+            }
+            _ => {
+                output.push(ch);
+                continue;
+            }
+        };
+        let end = chars.peek().map_or(json.len(), |&(index, _)| index);
+        output.push_str(color);
+        output.push_str(&json[start..end]);
+        output.push_str("\x1b[0m");
+    }
+    output
+}
+
 fn render(result: Option<&Value>, terminal: bool) -> String {
-    let value = json!(result);
-    let json = if terminal {
-        format!("{value:#}")
-    } else {
-        value.to_string()
-    };
-    if let (true, Some(cnpj)) = (terminal, result.and_then(|row| row["cnpj"].as_str())) {
+    let mut value = json!(result);
+    if !terminal {
+        return value.to_string();
+    }
+    if let Some(cnpj) = value["cnpj"].as_str() {
         let formatted = format!(
             "{}.{}.{}/{}-{}",
             &cnpj[..2],
@@ -246,13 +291,12 @@ fn render(result: Option<&Value>, terminal: bool) -> String {
             &cnpj[8..12],
             &cnpj[12..]
         );
-        return json.replacen(
-            &format!(r#""cnpj": "{cnpj}""#),
-            &format!("\"cnpj\": \"\x1b[1;36m{formatted}\x1b[0m\""),
-            1,
-        );
+        value["cnpj"] = Value::String(formatted);
     }
-    json
+    let pretty = format!("{value:#}");
+    let key = "\n  \"cnpj\": ";
+    let cnpj_value = pretty.find(key).map(|start| start + key.len());
+    highlight_json(&pretty, cnpj_value)
 }
 
 fn main() -> ExitCode {
@@ -273,13 +317,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn terminal_output_formats_and_colors_only_the_cnpj() {
-        let result = json!({"cnpj": "01234567000189", "outro": "01234567000189"});
-        assert_eq!(
-            render(Some(&result), true),
-            "{\n  \"cnpj\": \"\x1b[1;36m01.234.567/0001-89\x1b[0m\",\n  \"outro\": \"01234567000189\"\n}"
+    fn terminal_output_highlights_json_and_formats_cnpj() {
+        let result = json!({"cnpj": "01234567000189", "outro": ["Praça \"A\"", true, -12.5, null]});
+        let colored = render(Some(&result), true);
+        assert!(
+            colored.contains("\x1b[94m\"cnpj\"\x1b[0m: \x1b[1;36m\"01.234.567/0001-89\"\x1b[0m")
         );
+        assert!(colored.contains("\x1b[32m\"Praça \\\"A\\\"\"\x1b[0m"));
+        assert!(colored.contains("\x1b[35mtrue\x1b[0m"));
+        assert!(colored.contains("\x1b[33m-12.5\x1b[0m"));
         assert_eq!(render(Some(&result), false), result.to_string());
-        assert_eq!(render(None, true), "null");
+        assert_eq!(render(None, true), "\x1b[35mnull\x1b[0m");
     }
 }
