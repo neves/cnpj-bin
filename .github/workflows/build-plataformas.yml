@@ -75,7 +75,7 @@ jobs:
             cargo +stable build --locked --release --target aarch64-apple-darwin               --bins --features verificar,buscar
             for nome in cnpj cnpj-verificar cnpj-buscar; do
               cp "target/aarch64-apple-darwin/release/$nome" dist/
-              lipo -verify_arch arm64 "dist/$nome"
+              lipo "dist/$nome" -verify_arch arm64
             done
             exit 0
           fi
