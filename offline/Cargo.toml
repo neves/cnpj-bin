@@ -1,0 +1,10 @@
+[package]
+name = "cnpj-offline"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+layout-aleatorio = ["dep:libc"]
+
+[dependencies]
+libc = { version = "0.2", optional = true, default-features = false }

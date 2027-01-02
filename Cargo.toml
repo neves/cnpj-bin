@@ -2,14 +2,37 @@
 name = "cnpj-bin"
 version = "0.1.0"
 edition = "2024"
+autobins = false
 
 [[bin]]
 name = "cnpj"
 path = "src/main.rs"
+required-features = ["unificado"]
+
+[[bin]]
+name = "cnpj-verificar"
+path = "src/bin/verificar.rs"
+required-features = ["verificar"]
+
+[[bin]]
+name = "cnpj-buscar"
+path = "src/bin/buscar.rs"
+required-features = ["buscar"]
 
 [dependencies]
-parquet = { version = "57.3.3", default-features = false, features = ["json", "zstd"] }
+serde = { version = "1", features = ["derive"], optional = true }
 serde_json = "1"
+zstd = { version = "0.13", optional = true }
+libc = { version = "0.2", optional = true }
+cnpj-offline = { path = "offline", optional = true }
 
-[dev-dependencies]
-tempfile = "3"
+[features]
+default = ["unificado"]
+unificado = ["bitmap", "leitor"]
+verificar = ["bitmap"]
+buscar = ["leitor"]
+bitmap = ["dep:cnpj-offline"]
+leitor = ["dep:serde", "dep:zstd", "dep:libc"]
+layout-aleatorio = ["bitmap", "cnpj-offline/layout-aleatorio"]
+entrada-no-std = ["unificado"]
+estatico-sem-pie = ["entrada-no-std"]

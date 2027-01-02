@@ -1,10 +1,7 @@
 [tools]
 rust = "stable"
 
-[env]
-CNPJ_DATA_PATH = '{{ env.CNPJ_DATA_PATH | default(value="./tmp/data") }}'
-
 [tasks.cnpj]
-description = "Consulta um CNPJ nos Parquets e imprime o resultado em JSON"
+description = "Verifica situação cadastral ou consulta os arquivos binários"
 quiet = true
 run = "cargo run --quiet --release --locked --bin cnpj --"
