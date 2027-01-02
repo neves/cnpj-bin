@@ -42,8 +42,8 @@ O modo `dados` retorna o cadastro exato da competência. Sem caminhos explícito
 
 | Arquivo da competência 2026-12 | Conteúdo | Bytes |
 |---|---|---:|
-| `principal.cnpj` | Empresas, situação cadastral, CNAE principal, nome fantasia, CEP, bairro e opções e datas de opção de Simples/MEI | 1.994.986.556 |
-| `anexo.cnpj` | Endereço detalhado, contato, CNAEs secundários, sócios e datas de exclusão de Simples/MEI | 1.985.043.586 |
+| `principal.cnpj` | Empresas, situação cadastral, CNAE principal, nome fantasia, CEP, bairro e opções e datas de opção e exclusão de Simples/MEI | 1.941.486.037 |
+| `anexo.cnpj` | Endereço detalhado, contato, CNAEs secundários e sócios | 1.843.082.736 |
 
 ## Estrutura do repositório
 
@@ -74,6 +74,12 @@ No workspace da consolidação, as versões e os relatórios experimentais foram
 - [Build multiplataforma](.github/workflows/build-plataformas.yml) roda no push para `main` ou sob demanda. Testa e empacota os três executáveis para Linux, macOS e Windows, em x86-64 e ARM64. No Linux x86-64, o unificado usa o caminho estático com entrada `no_std`. No macOS, o runner Intel também compila ARM64 e confere a arquitetura dos três executáveis com `lipo`; os testes executáveis rodam no host Intel.
 - [Build mensal](.github/workflows/build-mensal.yml) roda no dia 8 e usa a competência do mês anterior. Na execução manual, é possível informar `AAAA-MM`. O fluxo chama a matriz, valida o bitmap da competência e disponibiliza os executáveis como artefatos do run. Os arquivos de dados detalhados são gerados e distribuídos separadamente.
 
-Para a competência de referência 2026-12, o runner extrai o bitmap do executável público da release 0.0.1 e confere seu SHA-256. Para outras competências, configure o segredo **`CNPJ_BITMAP_TOKEN`** com acesso de leitura às releases de `neves/cnpj-bitmap`, que é privado. O fluxo valida o hash informado pelo GitHub para o asset mensal.
+Para a competência de referência 2026-12, o runner extrai o bitmap do executável público da release 0.0.2 e confere seu SHA-256. Para outras competências, configure o segredo **`CNPJ_BITMAP_TOKEN`** com acesso de leitura às releases de `neves/cnpj-bitmap`, que é privado. O fluxo valida o hash informado pelo GitHub para o asset mensal.
 
-A [release 0.0.1](https://github.com/neves/cnpj-bin/releases/tag/0.0.1) disponibiliza `principal.cnpj` e `anexo.cnpj`.
+A [release 0.0.2](https://github.com/neves/cnpj-bin/releases/tag/0.0.2) substitui a 0.0.1 e disponibiliza `principal.cnpj` e `anexo.cnpj`. Executáveis anteriores não leem este par.
+
+Os [experimentos de compressão e tamanho de blocos](bench/otimizacao.md) incluem instruções de geração, validação e resultados de desempenho.
+
+Os [formatos experimentais por raiz](bench/raizes.md) permitem consultar empresas, estabelecimentos, Simples e sócios usando um diretório de partes de até 2 GB.
+
+O [par com índices internos](bench/dupla.md) mantém cada arquivo abaixo de 2 GB. O workflow [Verificação integral com Parquet](.github/workflows/verificar-parquet.yml) compara os arquivos de um release com os Parquets da competência.

@@ -36,3 +36,7 @@ leitor = ["dep:serde", "dep:zstd", "dep:libc"]
 layout-aleatorio = ["bitmap", "cnpj-offline/layout-aleatorio"]
 entrada-no-std = ["unificado"]
 estatico-sem-pie = ["entrada-no-std"]
+
+[[example]]
+name = "agrupar"
+required-features = ["leitor"]

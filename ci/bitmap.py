@@ -1,4 +1,4 @@
-"""Extrai o bitmap de referência do executável público da release 0.0.1."""
+"""Extrai o bitmap de referência do executável público da release 0.0.2."""
 import hashlib
 import sys
 from pathlib import Path

@@ -111,7 +111,7 @@ fn decode(
     column: usize,
     visit: impl FnMut(usize, Option<&str>),
 ) -> io::Result<()> {
-    decode_range(bytes, block, column, 0, block.2, visit)
+    decode_range(bytes, block, column, 0, block.2, &[], visit)
 }
 
 fn decode_range(
@@ -120,6 +120,7 @@ fn decode_range(
     column: usize,
     first_row: usize,
     end_row: usize,
+    codes: &[String],
     mut visit: impl FnMut(usize, Option<&str>),
 ) -> io::Result<()> {
     if first_row < end_row && block.2 > 8192 && end_row < block.2 / 2 {
@@ -142,7 +143,13 @@ fn decode_range(
                 if cursor + rows > first_row {
                     data.resize(length, 0);
                     stream.read_exact(&mut data)?;
-                    decode_raw(&data, rows, |index, value| visit(cursor + index, value))?;
+                    decode_selected(
+                        &data,
+                        rows,
+                        first_row.saturating_sub(cursor)..(end_row - cursor).min(rows),
+                        codes,
+                        |index, value| visit(cursor + index, value),
+                    )?;
                 } else {
                     let mut pending = length;
                     while pending > 0 {
@@ -165,7 +172,13 @@ fn decode_range(
             let length = u32::from_le_bytes(take(&mut raw, 4)?.try_into().unwrap()) as usize;
             let data = take(&mut raw, length)?;
             if cursor < end_row && cursor + rows > first_row {
-                decode_raw(data, rows, |index, value| visit(cursor + index, value))?;
+                decode_selected(
+                    data,
+                    rows,
+                    first_row.saturating_sub(cursor)..(end_row - cursor).min(rows),
+                    codes,
+                    |index, value| visit(cursor + index, value),
+                )?;
             }
             cursor += rows;
         }
@@ -174,7 +187,7 @@ fn decode_range(
         }
         return Ok(());
     }
-    decode_raw(&decoded, block.2, visit)
+    decode_selected(&decoded, block.2, first_row..end_row, codes, visit)
 }
 
 fn compressed_frame<'a>(bytes: &'a [u8], block: &Block, column: usize) -> io::Result<&'a [u8]> {
@@ -231,7 +244,7 @@ fn text_at(bytes: &[u8], block: &Block, column: usize, row: usize) -> io::Result
             .map_err(|_| invalid("UTF-8 inválido"));
     }
     let mut value = None;
-    decode_raw(&decoded, block.2, |index, text| {
+    decode_selected(&decoded, block.2, row..row + 1, &[], |index, text| {
         if index == row {
             value = text.map(str::to_owned);
         }
@@ -288,9 +301,116 @@ fn find_rank(bytes: &[u8], block: &Block, rank: u32) -> io::Result<Vec<usize>> {
     Ok(matches)
 }
 
+fn decode_selected(
+    decoded: &[u8],
+    rows: usize,
+    range: std::ops::Range<usize>,
+    codes: &[String],
+    mut visit: impl FnMut(usize, Option<&str>),
+) -> io::Result<()> {
+    if range.end > rows || range.start > range.end {
+        return Err(invalid("intervalo de linhas inválido"));
+    }
+    let Some((&kind, mut data)) = decoded.split_first() else {
+        return Err(invalid("coluna vazia"));
+    };
+    match kind {
+        16 => {
+            let counts = take(&mut data, rows)?;
+            let start: usize = counts[..range.start]
+                .iter()
+                .map(|&n| if n == 255 { 0 } else { n as usize })
+                .sum();
+            take(&mut data, start * 2)?;
+            for i in range {
+                let n = counts[i];
+                if n == 255 {
+                    visit(i, None);
+                    continue;
+                }
+                let mut text = String::with_capacity(usize::from(n) * 8);
+                for j in 0..n {
+                    let id = u16::from_le_bytes(take(&mut data, 2)?.try_into().unwrap());
+                    if j > 0 {
+                        text.push(',');
+                    }
+                    text.push_str(
+                        codes
+                            .get(usize::from(id))
+                            .ok_or_else(|| invalid("CNAE secundário fora do catálogo"))?,
+                    );
+                }
+                visit(i, Some(&text));
+            }
+        }
+        14 | 15 => {
+            let width = if kind == 14 { 3 } else { 2 };
+            let planes = take(&mut data, width * rows)?;
+            let escape = if kind == 14 { 0xffffff } else { 0xffff };
+            for i in range {
+                let code = number_at(planes, rows, width, i);
+                if code == escape {
+                    let ordinal = (0..i)
+                        .filter(|&j| number_at(planes, rows, width, j) == escape)
+                        .count();
+                    let mut literal = data;
+                    take(&mut literal, ordinal * 8)?;
+                    visit(i, Some(as_text(take(&mut literal, 8)?)?));
+                } else if kind == 14 {
+                    if code == 0 {
+                        visit(i, Some(""));
+                    } else {
+                        visit(i, Some(&format!("#{code}")));
+                    }
+                } else if code == 0 {
+                    visit(i, Some("00000000"));
+                } else {
+                    let days = code - 1;
+                    visit(
+                        i,
+                        Some(&format!(
+                            "{:04}{:02}{:02}",
+                            1900 + days / 372,
+                            1 + days % 372 / 31,
+                            1 + days % 31
+                        )),
+                    );
+                }
+            }
+        }
+        1 if range.len() == 1 => {
+            let lengths = take(&mut data, rows)?;
+            let i = range.start;
+            let len = lengths[i];
+            if len == 255 {
+                visit(i, None);
+            } else {
+                let offset = lengths[..i]
+                    .iter()
+                    .map(|&x| if x == 255 { 0 } else { x as usize })
+                    .sum();
+                take(&mut data, offset)?;
+                visit(i, Some(as_text(take(&mut data, len as usize)?)?));
+            }
+        }
+        4 | 5 if kind == 5 || data.len() == rows * 4 => {
+            let width = if kind == 5 { 2 } else { 4 };
+            let planes = take(&mut data, rows * width)?;
+            for i in range {
+                let value = number_at(planes, rows, width, i);
+                let text = (value != 0).then(|| value.to_string());
+                visit(i, text.as_deref());
+            }
+        }
+        _ => decode_raw(decoded, rows, range, visit)?,
+    }
+    Ok(())
+}
+
 fn decode_raw(
     decoded: &[u8],
     rows: usize,
+    range: std::ops::Range<usize>,
     mut visit: impl FnMut(usize, Option<&str>),
 ) -> io::Result<()> {
     // A largura legada 4 inclui os textos após os comprimentos.
@@ -308,6 +428,10 @@ fn decode_raw(
                     visit(position, Some(as_text(take(&mut raw, size)?)?));
                 }
                 1 if next < count => {
+                    if !range.contains(&position) {
+                        next += 1;
+                        continue;
+                    }
                     let value = number_at(numbers, count, 4, next);
                     next += 1;
                     visit(position, Some(&format!("***{value:06}**")));
@@ -332,6 +456,10 @@ fn decode_raw(
             match width {
                 0 => visit(position, Some("")),
                 1..=9 if next < count => {
+                    if !range.contains(&position) {
+                        next += 1;
+                        continue;
+                    }
                     let value = number_at(numbers, count, 4, next);
                     next += 1;
                     visit(
@@ -368,7 +496,7 @@ fn decode_raw(
         return Ok(());
     }
     if decoded.first() == Some(&8) {
-        return decode_company_name(&decoded[1..], rows, visit);
+        return decode_company_name(&decoded[1..], rows, range, visit);
     }
     if global_id || matches!(decoded.first(), Some(2 | 3 | 5 | 6 | 7)) {
         return decode_special(decoded, rows, visit);
@@ -537,6 +665,7 @@ fn decode_special(
 fn decode_company_name(
     mut bytes: &[u8],
     rows: usize,
+    range: std::ops::Range<usize>,
     mut visit: impl FnMut(usize, Option<&str>),
 ) -> io::Result<()> {
     let tags = take(&mut bytes, rows)?;
@@ -547,7 +676,12 @@ fn decode_company_name(
     let mut encoded = String::new();
     for (index, &tag) in tags.iter().enumerate() {
         let length = number_at(lengths, rows, 2, index) as usize;
-        let literal = as_text(take(&mut bytes, length)?)?;
+        let raw = take(&mut bytes, length)?;
+        if !range.contains(&index) {
+            cpf_index += usize::from(matches!(tag, 2 | 3));
+            continue;
+        }
+        let literal = as_text(raw)?;
         encoded.clear();
         match tag {
             0 | 1 => encoded.push(char::from(b'0' + tag)),
@@ -659,11 +793,19 @@ fn pair_at(bytes: &[u8], block: &Block, index: usize, first: usize) -> io::Resul
     }
     let mut pair = [Value::Null, Value::Null];
     for (column, field) in pair.iter_mut().enumerate() {
-        decode(bytes, block, first + column, |position, value| {
-            if position == index {
-                *field = json!(value);
-            }
-        })?;
+        decode_range(
+            bytes,
+            block,
+            first + column,
+            index,
+            index + 1,
+            &[],
+            |position, value| {
+                if position == index {
+                    *field = json!(value);
+                }
+            },
+        )?;
     }
     Ok(pair)
 }
@@ -883,7 +1025,10 @@ impl Database {
             };
             if name == "estabelecimentos" && key.len() >= 12 {
                 for (column, expected) in [(1, &key[8..12]), (2, &key[12..])] {
-                    if expected.is_empty() || column == 2 && columns[column] != "cnpj_dv" {
+                    if indices.is_empty()
+                        || expected.is_empty()
+                        || column == 2 && columns[column] != "cnpj_dv"
+                    {
                         break;
                     }
                     let mut matching = Vec::new();
@@ -896,6 +1041,7 @@ impl Database {
                         column,
                         first_row,
                         end_row,
+                        &[],
                         |index, value| {
                             if candidates.peek() == Some(&index) {
                                 candidates.next();
@@ -919,6 +1065,16 @@ impl Database {
                     }
                     continue;
                 }
+                if name == "estabelecimentos"
+                    && column == 1
+                    && field == "cnpj_ordem"
+                    && key.len() >= 12
+                {
+                    for row in &mut matched {
+                        row.insert(field.clone(), json!(&key[8..12]));
+                    }
+                    continue;
+                }
                 let mut selected = indices.iter().zip(&mut matched).peekable();
                 decode_range(
                     &bytes,
@@ -926,6 +1082,9 @@ impl Database {
                     column,
                     *indices.first().unwrap(),
                     indices.last().unwrap() + 1,
+                    self.tables
+                        .get("_lista_cnaes")
+                        .map_or(&[], |t| t.0.as_slice()),
                     |index, value| {
                         if selected
                             .peek()
@@ -969,6 +1128,26 @@ impl Database {
                 .ok_or_else(|| invalid("tabela inválida"))?;
             for row in rows.iter_mut() {
                 let row = row.as_object_mut().unwrap();
+                if self.tables.contains_key("_cep_posicao") {
+                    if let Some(code) = row
+                        .get("cep")
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.strip_prefix('#'))
+                    {
+                        let position = code
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|n| n.checked_sub(1))
+                            .ok_or_else(|| invalid("posição de CEP inválida"))?;
+                        let block = self
+                            .tables
+                            .get("_catalogo_cep")
+                            .and_then(|t| t.1.get(position / 8192))
+                            .ok_or_else(|| invalid("CEP fora do catálogo"))?;
+                        let cep = text_at(&self.read_block(&block)?, &block, 0, position % 8192)?;
+                        row.insert("cep".to_owned(), json!(cep));
+                    }
+                }
                 if name == "empresas" && self.tables.contains_key("_razao_derivada") {
                     if let Some(encoded) = row.get("razao_social").and_then(Value::as_str) {
                         row.insert(
@@ -1186,6 +1365,19 @@ impl Database {
     }
 }
 
+mod raizes;
+
+fn normalize(input: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let key: String = input
+        .chars()
+        .filter(|character| !matches!(character, '.' | '/' | '-'))
+        .collect();
+    if !matches!(key.len(), 8 | 12 | 14) || !key.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Err("CNPJ inválido".into());
+    }
+    Ok(key.to_ascii_uppercase())
+}
+
 pub fn run(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let [path, keys @ ..] = arguments else {
         return Err("uso: cnpj-buscar PRINCIPAL [--anexo ANEXO] CNPJ [CNPJ ...]".into());
@@ -1200,6 +1392,12 @@ pub fn run(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     if keys.is_empty() {
         return Err("informe ao menos um CNPJ".into());
+    }
+    if Path::new(path).is_dir() {
+        if annex_path.is_some() {
+            return Err("o diretório de raízes já contém o anexo".into());
+        }
+        return raizes::run(Path::new(path), keys);
     }
     let (mut db, mut annex) = if let Some(annex_path) = annex_path {
         std::thread::scope(|scope| -> io::Result<_> {
@@ -1223,17 +1421,9 @@ pub fn run(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return Err(invalid("o anexo deve ser consultado com o principal").into());
     }
     for input in keys {
-        let key: String = input
-            .chars()
-            .filter(|character| !matches!(character, '.' | '/' | '-'))
-            .collect();
-        if !matches!(key.len(), 8 | 12 | 14)
-            || !key.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        {
-            return Err("CNPJ inválido".into());
-        }
+        let key = normalize(input)?;
         let start = std::time::Instant::now();
-        let key = key.to_ascii_uppercase();
+
         let root = &key[..8];
         let rank = db.root_rank(root)?;
         let (mut data, additional) = if let Some(annex) = annex.as_mut() {
@@ -1276,3 +1466,6 @@ pub fn run(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod conferir;

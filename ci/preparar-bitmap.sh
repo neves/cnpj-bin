@@ -4,7 +4,7 @@ mes=${1:?informe a competência}
 [[ "$mes" =~ ^[0-9]{4}-(0[1-9]|1[0-2])$ ]] || { echo "Competência inválida" >&2; exit 2; }
 mkdir -p entrada
 if [[ "$mes" == 2026-12 ]]; then
-    gh release download 0.0.1 --repo neves/cnpj-bin --pattern cnpj-verificar --dir entrada
+    gh release download 0.0.2 --repo neves/cnpj-bin --pattern cnpj-verificar --dir entrada
     python3 ci/bitmap.py entrada/cnpj-verificar entrada/cnpj.bitmap
     rm entrada/cnpj-verificar
     sha=$(<offline/2026-12.sha256)

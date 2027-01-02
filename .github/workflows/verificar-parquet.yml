@@ -1,0 +1,68 @@
+name: Verificação integral com Parquet
+on:
+  workflow_dispatch:
+    inputs:
+      competencia:
+        description: Competência dos Parquets (AAAA-MM)
+        required: true
+        default: '2026-12'
+        type: string
+      versao:
+        description: Tag do release com principal.cnpj e anexo.cnpj
+        required: true
+        default: '0.0.2'
+        type: string
+  workflow_call:
+    inputs:
+      competencia:
+        required: true
+        type: string
+      versao:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  comparar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      COMPETENCIA: ${{ inputs.competencia }}
+      VERSAO: ${{ inputs.versao }}
+      DUPLA: ${{ github.workspace }}/entrada/verificacao/par
+      PARQUETS: ${{ github.workspace }}/entrada/verificacao/parquets
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Preparar Python e compilar o verificador
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python3" -m pip install --no-cache-dir pyarrow==27.0.0
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          cargo +stable test --release --locked --no-default-features --features buscar --lib --no-run
+      - name: Baixar o par e os 11 Parquets e conferir SHA-256
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/baixar-verificacao.sh "$COMPETENCIA" "$VERSAO" entrada/verificacao
+      - name: Comparar todas as linhas e colunas
+        run: |
+          set -euo pipefail
+          cargo +stable test --release --locked --no-default-features --features buscar \
+            --lib leitor::conferir::comparar_parquet -- --exact --ignored --nocapture \
+            2>&1 | tee verificacao.log
+          grep -Fq 'test result: ok. 1 passed' verificacao.log
+      - name: Registrar resultado e duração por tabela
+        if: always()
+        run: |
+          {
+            echo "## Verificação integral"
+            printf 'Competência %s · release %s · %s\n\n' "$COMPETENCIA" "$VERSAO" "${{ job.status }}"
+            if [[ -f verificacao.log ]]; then
+              echo '~~~'
+              grep -E ' linhas em |^test result:|^Error:' verificacao.log || true
+              echo '~~~'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
