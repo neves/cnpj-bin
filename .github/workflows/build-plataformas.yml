@@ -1,0 +1,89 @@
+name: Build multiplataforma
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      competencia:
+        description: Competência do bitmap no formato AAAA-MM
+        default: '2026-12'
+        type: string
+  workflow_call:
+    inputs:
+      competencia:
+        required: true
+        type: string
+    secrets:
+      CNPJ_BITMAP_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  bitmap:
+    runs-on: ubuntu-24.04
+    env:
+      COMPETENCIA: ${{ inputs.competencia || '2026-12' }}
+      GH_TOKEN: ${{ github.token }}
+      CNPJ_BITMAP_TOKEN: ${{ secrets.CNPJ_BITMAP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash ci/preparar-bitmap.sh "$COMPETENCIA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bitmap-${{ env.COMPETENCIA }}
+          path: entrada/
+          retention-days: 1
+
+  executaveis:
+    needs: bitmap
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, plataforma: linux-x64 }
+          - { runner: ubuntu-24.04-arm, plataforma: linux-arm64 }
+          - { runner: macos-15-intel, plataforma: macos-x64 }
+          - { runner: macos-15, plataforma: macos-arm64 }
+          - { runner: windows-2025, plataforma: windows-x64 }
+          - { runner: windows-11-arm, plataforma: windows-arm64 }
+    defaults:
+      run:
+        shell: bash
+    env:
+      COMPETENCIA: ${{ inputs.competencia || '2026-12' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bitmap-${{ env.COMPETENCIA }}
+          path: entrada
+      - run: rustup toolchain install stable --profile minimal
+      - name: Testar e compilar
+        env:
+          PLATAFORMA: ${{ matrix.plataforma }}
+        run: |
+          set -euo pipefail
+          export CNPJ_BITMAP="${{ github.workspace }}/entrada/cnpj.bitmap"
+          export CNPJ_BITMAP_SHA256="$(cat entrada/sha256.txt)"
+          cargo +stable test --locked --features verificar,buscar
+          cargo +stable build --locked --release --bins --features verificar,buscar
+          mkdir -p dist
+          ext=""
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
+          cp "target/release/cnpj-verificar$ext" "target/release/cnpj-buscar$ext" dist/
+          if [[ "$PLATAFORMA" == linux-x64 ]]; then
+            RUSTFLAGS='-C target-feature=+crt-static' cargo +stable build               --locked --release --target x86_64-unknown-linux-gnu               --bin cnpj --features entrada-no-std,layout-aleatorio
+            cp target/x86_64-unknown-linux-gnu/release/cnpj dist/
+          else
+            cp "target/release/cnpj$ext" dist/
+          fi
+          "dist/cnpj$ext" situacao 00000000000191
+          "dist/cnpj-verificar$ext" 00000000000191
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cnpj-${{ env.COMPETENCIA }}-${{ matrix.plataforma }}
+          path: dist/
+          if-no-files-found: error

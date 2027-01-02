@@ -13,7 +13,7 @@ static BITMAP_PAGES: Aligned = Aligned(*include_bytes!(concat!(env!("OUT_DIR"), 
 static BASE: &[u8] = &BITMAP_PAGES.0;
 
 pub fn configure() {
-    #[cfg(feature = "layout-aleatorio")]
+    #[cfg(all(feature = "layout-aleatorio", unix))]
     unsafe {
         libc::madvise(
             BASE.as_ptr().cast_mut().cast(),

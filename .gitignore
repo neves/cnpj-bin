@@ -1,2 +1,5 @@
 /target/
 /tmp/
+/entrada/
+/dist/
+__pycache__/

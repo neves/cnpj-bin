@@ -1,8 +1,12 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::fs::FileExt;
+#[cfg(windows)]
+use std::os::windows::fs::FileExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -632,7 +636,20 @@ fn read_block(file: &File, block: &Block) -> io::Result<Vec<u8>> {
         .checked_sub(start)
         .ok_or_else(|| invalid("offset inválido"))?;
     let mut bytes = vec![0; size as usize];
+    #[cfg(unix)]
     file.read_exact_at(&mut bytes, start)?;
+    #[cfg(windows)]
+    {
+        let mut cursor = 0;
+        while cursor < bytes.len() {
+            match file.seek_read(&mut bytes[cursor..], start + cursor as u64) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(read) => cursor += read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
     Ok(bytes)
 }
 
@@ -683,6 +700,7 @@ impl Database {
     fn open(path: &Path) -> io::Result<Self> {
         let mut file = File::open(path)?;
         // The reader fetches explicit block ranges scattered across the archive.
+        #[cfg(target_os = "linux")]
         unsafe {
             libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_RANDOM);
         }

@@ -1,0 +1,35 @@
+name: Build mensal do CNPJ
+on:
+  schedule:
+    - cron: '17 12 8 * *'
+  workflow_dispatch:
+    inputs:
+      competencia:
+        description: Competência AAAA-MM (em branco para o mês anterior)
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  competencia:
+    runs-on: ubuntu-24.04
+    outputs:
+      mes: ${{ steps.mes.outputs.valor }}
+    steps:
+      - id: mes
+        env:
+          INFORMADA: ${{ inputs.competencia }}
+        run: |
+          set -euo pipefail
+          mes="${INFORMADA:-$(date -u -d "$(date -u +%Y-%m-01) - 1 day" +%Y-%m)}"
+          [[ "$mes" =~ ^[0-9]{4}-(0[1-9]|1[0-2])$ ]]
+          printf 'valor=%s\n' "$mes" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: competencia
+    uses: ./.github/workflows/build-plataformas.yml
+    with:
+      competencia: ${{ needs.competencia.outputs.mes }}
+    secrets:
+      CNPJ_BITMAP_TOKEN: ${{ secrets.CNPJ_BITMAP_TOKEN }}

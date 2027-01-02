@@ -8,3 +8,6 @@ layout-aleatorio = ["dep:libc"]
 
 [dependencies]
 libc = { version = "0.2", optional = true, default-features = false }
+
+[build-dependencies]
+sha2 = "0.10"

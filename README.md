@@ -4,7 +4,7 @@ Consulta local da competência **2026-12**. O executável `cnpj` reúne o verifi
 
 ## Compilar
 
-Requer Rust estável e Linux. Para a consulta offline, disponibilize o bitmap original em `tmp/cnpj.bitmap` ou informe seu caminho absoluto em `CNPJ_BITMAP`. O build confere o SHA-256 da competência antes de embutir o bitmap. Para obter o asset do repositório de origem, use uma sessão do GitHub CLI com acesso à release.
+Requer Rust estável. Os builds suportados são Linux, macOS e Windows em x86-64 e ARM64. Para a consulta offline, disponibilize o bitmap original em `tmp/cnpj.bitmap` ou informe seu caminho absoluto em `CNPJ_BITMAP`. O build confere o SHA-256 e a estrutura do bitmap antes de embuti-lo. O padrão é o hash de 2026-12. Para outra competência, informe o hash publicado em `CNPJ_BITMAP_SHA256`. Para obter o asset do repositório de origem, use uma sessão do GitHub CLI com acesso à release.
 
 ```sh
 gh release download 2026-12 --repo neves/cnpj-bitmap --pattern cnpj.bitmap --dir tmp
@@ -30,20 +30,20 @@ RUSTFLAGS='-C target-feature=+crt-static' cargo build --release --locked \
 ```sh
 target/release/cnpj situacao 00.074.258/0001-32
 target/release/cnpj-verificar 00.074.258/0001-32
-target/release/cnpj dados --principal tmp/principal-rapido.cnpj \
-  --anexo tmp/anexo-rapido.cnpj 00.074.258/0001-32
-target/release/cnpj-buscar tmp/principal-rapido.cnpj \
-  --anexo tmp/anexo-rapido.cnpj 00.074.258/0001-32
+target/release/cnpj dados --principal tmp/principal.cnpj \
+  --anexo tmp/anexo.cnpj 00.074.258/0001-32
+target/release/cnpj-buscar tmp/principal.cnpj \
+  --anexo tmp/anexo.cnpj 00.074.258/0001-32
 ```
 
 O modo offline retorna JSON com `consulta`, `existe` e `status` (`ativo`, `inativo` ou `ausente`). Aceita raiz de oito dígitos, base de doze ou CNPJ de catorze, com ou sem máscara. Uma raiz é ativa se pelo menos um estabelecimento estiver ativo. O CNPJ completo exige DV correto.
 
-O modo `dados` retorna o cadastro exato da competência. Sem caminhos explícitos, procura `principal-rapido.cnpj` no diretório atual e junto ao executável. Se `anexo-rapido.cnpj` estiver junto ao principal, inclui os campos adicionais. O leitor funciona com o principal sozinho e consulta o anexo usando o CEP e a posição da raiz do principal. Use arquivos da mesma competência.
+O modo `dados` retorna o cadastro exato da competência. Sem caminhos explícitos, procura `principal.cnpj` no diretório atual e junto ao executável. Se `anexo.cnpj` estiver junto ao principal, inclui os campos adicionais. O leitor funciona com o principal sozinho e consulta o anexo usando o CEP e a posição da raiz do principal. Use arquivos da mesma competência.
 
 | Arquivo da competência 2026-12 | Conteúdo | Bytes |
 |---|---|---:|
-| `principal-rapido.cnpj` | Empresas, situação cadastral, CNAE principal, nome fantasia, CEP, bairro e opções e datas de opção de Simples/MEI | 1.994.986.556 |
-| `anexo-rapido.cnpj` | Endereço detalhado, contato, CNAEs secundários, sócios e datas de exclusão de Simples/MEI | 1.985.043.586 |
+| `principal.cnpj` | Empresas, situação cadastral, CNAE principal, nome fantasia, CEP, bairro e opções e datas de opção de Simples/MEI | 1.994.986.556 |
+| `anexo.cnpj` | Endereço detalhado, contato, CNAEs secundários, sócios e datas de exclusão de Simples/MEI | 1.985.043.586 |
 
 ## Estrutura do repositório
 
@@ -62,9 +62,18 @@ Os testes sem bitmap são executados no CI. Para medir os arquivos da competênc
 
 ```sh
 python bench/offline.py target/release/cnpj tmp/data/estabelecimentos.parquet
-python bench/completo.py tmp/data tmp/principal-rapido.cnpj \
-  --anexo tmp/anexo-rapido.cnpj --buscar target/release/cnpj \
+python bench/completo.py tmp/data tmp/principal.cnpj \
+  --anexo tmp/anexo.cnpj --buscar target/release/cnpj \
   --modo-dados --cache-frio --esfriar-executavel
 ```
 
 No workspace da consolidação, as versões e os relatórios experimentais foram arquivados em `tmp/arquivo-repo/`. Essa pasta é local e fica fora do Git.
+
+## GitHub Actions
+
+- [Build multiplataforma](.github/workflows/build-plataformas.yml) roda no push para `main` ou sob demanda. Testa e empacota os três executáveis para Linux, macOS e Windows, em x86-64 e ARM64. No Linux x86-64, o unificado usa o caminho estático com entrada `no_std`.
+- [Build mensal](.github/workflows/build-mensal.yml) roda no dia 8 e usa a competência do mês anterior. Na execução manual, é possível informar `AAAA-MM`. O fluxo chama a matriz, valida o bitmap da competência e disponibiliza os executáveis como artefatos do run. Os arquivos de dados detalhados são gerados e distribuídos separadamente.
+
+Para a competência de referência 2026-12, o runner extrai o bitmap do executável público da release 0.0.1 e confere seu SHA-256. Para outras competências, configure o segredo **`CNPJ_BITMAP_TOKEN`** com acesso de leitura às releases de `neves/cnpj-bitmap`, que é privado. O fluxo valida o hash informado pelo GitHub para o asset mensal.
+
+A [release 0.0.1](https://github.com/neves/cnpj-bin/releases/tag/0.0.1) disponibiliza `principal.cnpj` e `anexo.cnpj`.
