@@ -71,7 +71,7 @@ No workspace da consolidação, as versões e os relatórios experimentais foram
 
 ## GitHub Actions
 
-- [Build multiplataforma](.github/workflows/build-plataformas.yml) roda no push para `main` ou sob demanda. Testa e empacota os três executáveis para Linux, macOS e Windows, em x86-64 e ARM64. No Linux x86-64, o unificado usa o caminho estático com entrada `no_std`.
+- [Build multiplataforma](.github/workflows/build-plataformas.yml) roda no push para `main` ou sob demanda. Testa e empacota os três executáveis para Linux, macOS e Windows, em x86-64 e ARM64. No Linux x86-64, o unificado usa o caminho estático com entrada `no_std`. No macOS, o runner Intel também compila ARM64 e confere a arquitetura dos três executáveis com `lipo`; os testes executáveis rodam no host Intel.
 - [Build mensal](.github/workflows/build-mensal.yml) roda no dia 8 e usa a competência do mês anterior. Na execução manual, é possível informar `AAAA-MM`. O fluxo chama a matriz, valida o bitmap da competência e disponibiliza os executáveis como artefatos do run. Os arquivos de dados detalhados são gerados e distribuídos separadamente.
 
 Para a competência de referência 2026-12, o runner extrai o bitmap do executável público da release 0.0.1 e confere seu SHA-256. Para outras competências, configure o segredo **`CNPJ_BITMAP_TOKEN`** com acesso de leitura às releases de `neves/cnpj-bitmap`, que é privado. O fluxo valida o hash informado pelo GitHub para o asset mensal.

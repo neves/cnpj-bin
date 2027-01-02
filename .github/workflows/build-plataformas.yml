@@ -46,7 +46,7 @@ jobs:
           - { runner: ubuntu-24.04, plataforma: linux-x64 }
           - { runner: ubuntu-24.04-arm, plataforma: linux-arm64 }
           - { runner: macos-15-intel, plataforma: macos-x64 }
-          - { runner: macos-15, plataforma: macos-arm64 }
+          - { runner: macos-15-intel, plataforma: macos-arm64 }
           - { runner: windows-2025, plataforma: windows-x64 }
           - { runner: windows-11-arm, plataforma: windows-arm64 }
     defaults:
@@ -69,8 +69,17 @@ jobs:
           export CNPJ_BITMAP="${{ github.workspace }}/entrada/cnpj.bitmap"
           export CNPJ_BITMAP_SHA256="$(cat entrada/sha256.txt)"
           cargo +stable test --locked --features verificar,buscar
-          cargo +stable build --locked --release --bins --features verificar,buscar
           mkdir -p dist
+          if [[ "$PLATAFORMA" == macos-arm64 ]]; then
+            rustup target add aarch64-apple-darwin --toolchain stable
+            cargo +stable build --locked --release --target aarch64-apple-darwin               --bins --features verificar,buscar
+            for nome in cnpj cnpj-verificar cnpj-buscar; do
+              cp "target/aarch64-apple-darwin/release/$nome" dist/
+              lipo -verify_arch arm64 "dist/$nome"
+            done
+            exit 0
+          fi
+          cargo +stable build --locked --release --bins --features verificar,buscar
           ext=""
           if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
           cp "target/release/cnpj-verificar$ext" "target/release/cnpj-buscar$ext" dist/
