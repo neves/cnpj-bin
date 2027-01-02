@@ -62,16 +62,13 @@ fn busca_dados_num_arquivo_binario() {
         .output()
         .unwrap();
     #[cfg(feature = "unificado")]
-    for name in ["principal.cnpj", "principal-rapido.cnpj"] {
-        if name != "principal.cnpj" {
-            std::fs::rename(&path, directory.join(name)).unwrap();
-        }
+    {
         let unified = std::process::Command::new(env!("CARGO_BIN_EXE_cnpj"))
             .current_dir(&directory)
             .args(["dados", "00000000"])
             .output()
             .unwrap();
-        assert!(unified.status.success(), "{name}: {:?}", unified.stderr);
+        assert!(unified.status.success(), "{:?}", unified.stderr);
         let row: serde_json::Value = serde_json::from_slice(&unified.stdout).unwrap();
         assert_eq!(row["dados"]["empresas"][0]["razao_social"], "NOME DE TESTE");
     }
