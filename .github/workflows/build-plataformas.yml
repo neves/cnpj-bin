@@ -6,7 +6,6 @@ on:
     inputs:
       competencia:
         description: Competência do bitmap no formato AAAA-MM
-        default: '2026-12'
         type: string
   workflow_call:
     inputs:
@@ -20,11 +19,13 @@ on:
 permissions:
   contents: read
 
+env:
+  COMPETENCIA: ${{ inputs.competencia || '2026-12' }}
+
 jobs:
   bitmap:
     runs-on: ubuntu-24.04
     env:
-      COMPETENCIA: ${{ inputs.competencia || '2026-12' }}
       GH_TOKEN: ${{ github.token }}
       CNPJ_BITMAP_TOKEN: ${{ secrets.CNPJ_BITMAP_TOKEN }}
     steps:
@@ -52,8 +53,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      COMPETENCIA: ${{ inputs.competencia || '2026-12' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -72,7 +71,8 @@ jobs:
           mkdir -p dist
           if [[ "$PLATAFORMA" == macos-arm64 ]]; then
             rustup target add aarch64-apple-darwin --toolchain stable
-            cargo +stable build --locked --release --target aarch64-apple-darwin               --bins --features verificar,buscar
+            cargo +stable build --locked --release --target aarch64-apple-darwin \
+              --bins --features verificar,buscar
             for nome in cnpj cnpj-verificar cnpj-buscar; do
               cp "target/aarch64-apple-darwin/release/$nome" dist/
               lipo "dist/$nome" -verify_arch arm64
@@ -84,7 +84,9 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
           cp "target/release/cnpj-verificar$ext" "target/release/cnpj-buscar$ext" dist/
           if [[ "$PLATAFORMA" == linux-x64 ]]; then
-            RUSTFLAGS='-C target-feature=+crt-static' cargo +stable build               --locked --release --target x86_64-unknown-linux-gnu               --bin cnpj --features entrada-no-std,layout-aleatorio
+            RUSTFLAGS='-C target-feature=+crt-static' cargo +stable build \
+              --locked --release --target x86_64-unknown-linux-gnu \
+              --bin cnpj --features entrada-no-std,layout-aleatorio
             cp target/x86_64-unknown-linux-gnu/release/cnpj dist/
           else
             cp "target/release/cnpj$ext" dist/

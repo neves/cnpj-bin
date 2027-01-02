@@ -38,7 +38,7 @@ target/release/cnpj-buscar tmp/principal.cnpj \
 
 O modo offline retorna JSON com `consulta`, `existe` e `status` (`ativo`, `inativo` ou `ausente`). Aceita raiz de oito dígitos, base de doze ou CNPJ de catorze, com ou sem máscara. Uma raiz é ativa se pelo menos um estabelecimento estiver ativo. O CNPJ completo exige DV correto.
 
-O modo `dados` retorna o cadastro exato da competência. Sem caminhos explícitos, procura `principal.cnpj` no diretório atual e junto ao executável. Se `anexo.cnpj` estiver junto ao principal, inclui os campos adicionais. O leitor funciona com o principal sozinho e consulta o anexo usando o CEP e a posição da raiz do principal. Use arquivos da mesma competência.
+O modo `dados` retorna o cadastro exato da competência. Sem caminhos explícitos, procura `principal.cnpj` no diretório atual e junto ao executável. Se `anexo.cnpj` estiver junto ao principal, inclui os campos adicionais. Na ausência de `principal.cnpj`, também aceita o par antigo `principal-rapido.cnpj` e `anexo-rapido.cnpj`. O leitor funciona com o principal sozinho e consulta o anexo usando o CEP e a posição da raiz do principal. Use arquivos da mesma competência.
 
 | Arquivo da competência 2026-12 | Conteúdo | Bytes |
 |---|---|---:|

@@ -1,6 +1,6 @@
 use cnpj_bin::{leitor, status};
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[cfg(all(
     feature = "entrada-no-std",
@@ -60,12 +60,16 @@ fn data(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     let primary = primary
         .or_else(|| discover("principal.cnpj"))
+        .or_else(|| discover("principal-rapido.cnpj"))
         .ok_or("principal indisponível; use situacao para consultar só com o executável")?;
     let mut command = vec![primary.to_str().ok_or("caminho inválido")?.to_owned()];
-    let adjacent = primary
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join("anexo.cnpj");
+    let adjacent = primary.with_file_name(
+        if primary.file_name() == Some("principal-rapido.cnpj".as_ref()) {
+            "anexo-rapido.cnpj"
+        } else {
+            "anexo.cnpj"
+        },
+    );
     if let Some(secondary) = secondary.or_else(|| adjacent.is_file().then_some(adjacent)) {
         command.push("--anexo".to_owned());
         command.push(secondary.to_str().ok_or("caminho inválido")?.to_owned());

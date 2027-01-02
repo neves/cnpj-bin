@@ -7,7 +7,7 @@ if [[ "$mes" == 2026-12 ]]; then
     gh release download 0.0.1 --repo neves/cnpj-bin --pattern cnpj-verificar --dir entrada
     python3 ci/bitmap.py entrada/cnpj-verificar entrada/cnpj.bitmap
     rm entrada/cnpj-verificar
-    sha=fbfe2c35ca45232795a3c7aea0313c6b690bb3a474eb96fdd31db9ec527fe7dc
+    sha=$(<offline/2026-12.sha256)
 else
     if [[ -z "${CNPJ_BITMAP_TOKEN:-}" ]]; then
         echo "Defina CNPJ_BITMAP_TOKEN com acesso de leitura ao repositório privado neves/cnpj-bitmap." >&2

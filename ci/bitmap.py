@@ -3,7 +3,7 @@ import hashlib
 import sys
 from pathlib import Path
 
-SHA256 = "fbfe2c35ca45232795a3c7aea0313c6b690bb3a474eb96fdd31db9ec527fe7dc"
+SHA256 = (Path(__file__).resolve().parents[1] / "offline/2026-12.sha256").read_text().strip()
 SIZE = 9_715_907
 MAGIC = b"CNPJMIX1"
 
